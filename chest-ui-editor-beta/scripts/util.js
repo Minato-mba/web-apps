@@ -55,11 +55,6 @@ const util = {
             const serialized = JSON.stringify(data);
 
 
-            const testKey = `test_${Date.now()}`;
-            localStorage.setItem(testKey, '1');
-            localStorage.removeItem(testKey);
-
-
             localStorage.setItem(key, serialized);
             return true;
         } catch (e) {
@@ -174,27 +169,18 @@ const util = {
                 const imagePromises = [];
                 const imageFiles = [];
 
-                let imageFolder = zip.folder("images");
-
-                if (!imageFolder || Object.keys(imageFolder.files).length === 0) {
-                    imageFolder = zip.folder("ChestUI_ResourcePack/textures/ui/custom");
-                }
-
-                if (imageFolder) {
-                    imageFolder.forEach((relativePath, zipEntry) => {
-                        if (!zipEntry.dir) {
-                            const promise = zipEntry.async("blob").then(blob => {
-                                const imageName = relativePath.split('/').pop();
-                                const projectImageName = imageName.replace(/\.[^/.]+$/, '');
-                                const imageFile = new File([blob], imageName, { type: blob.type || 'image/png' });
-                                imageFiles.push({
-                                    file: imageFile,
-                                    path: 'user_uploaded:' + projectImageName
-                                });
+                // JSZip.folder() also creates missing folders and shares the archive's
+                // files map, so it cannot tell us whether a legacy folder exists.
+                for (const entry of entries) {
+                    const match = /^(?:ChestUI_ResourcePack\/textures\/ui\/custom|images)\/([\w-]+)\.png$/i.exec(entry.name);
+                    if (!entry.dir && match) {
+                        imagePromises.push(entry.async('blob').then(blob => {
+                            imageFiles.push({
+                                file: new File([blob], `${match[1]}.png`, { type: 'image/png' }),
+                                path: `user_uploaded:${match[1]}`
                             });
-                            imagePromises.push(promise);
-                        }
-                    });
+                        }));
+                    }
                 }
 
                 await Promise.all(imagePromises);
@@ -208,121 +194,26 @@ const util = {
 
         input.click();
     },
-    applySettings: function(settings) {
-        // Validate settings parameter
-        if (!settings || typeof settings !== 'object') {
-            console.error('util.applySettings: Invalid settings parameter:', settings);
-            return;
+    applySettings(settings) {
+        for (const canvas of [editor.editorCanvas, preview.previewCanvas]) {
+            const panel = canvas.querySelector('.chest-panel');
+            panel.style.height = `${settings.mainPanelHeight}px`;
+            const content = panel.querySelector('.component-container');
+            content.style.width = `${jsonUiLayout.DEFAULT_PARENT_WIDTH}px`;
+            content.style.height = `${jsonUiLayout.contentHeight(settings)}px`;
+            content.style.zIndex = settings.mainPanelLayer;
+            panel.querySelector('.chest-close-button').style.display = settings.showCloseButton === false ? 'none' : 'block';
         }
-        
-        // Apply height to entire chest panel (like main_panel size in fisher_table)
-        try {
-            const editorChestPanel = document.querySelector('.editor-canvas .chest-panel');
-            const previewChestPanel = document.querySelector('.preview-canvas .chest-panel');
-            
-            console.log('util.applySettings: Applying panel height:', settings.mainPanelHeight);
-            
-            if (editorChestPanel) {
-                editorChestPanel.style.height = `${settings.mainPanelHeight}px`;
-                console.log('util.applySettings: Set editor panel height to:', editorChestPanel.style.height);
-            }
-            
-            if (previewChestPanel) {
-                previewChestPanel.style.height = `${settings.mainPanelHeight}px`;
-                console.log('util.applySettings: Set preview panel height to:', previewChestPanel.style.height);
-            }
+        editor.refreshComponentLayouts();
+        editor.applyZoom();
+        preview.applyZoom();
+    },
 
-            if (typeof editor !== 'undefined' && editor.getTabPanel && typeof preview !== 'undefined') {
-                const tabPanel = editor.getTabPanel();
-                if (tabPanel) {
-                    tabPanel.x = 0;
-                    tabPanel.y = 0;
-                    tabPanel.width = 162;
-                    tabPanel.height = preview.calculatePanelHeight(settings);
-
-                    const tabElement = editor.canvas?.querySelector(`[data-id="${tabPanel.id}"]`);
-                    if (tabElement) {
-                        tabElement.style.left = '0px';
-                        tabElement.style.top = '0px';
-                        tabElement.style.width = `${tabPanel.width}px`;
-                        tabElement.style.height = `${tabPanel.height}px`;
-                    }
-                }
-            }
-            
-            // Apply title offset to both editor and preview
-            const editorTitle = document.getElementById('editor-chest-title');
-            const previewTitle = document.getElementById('preview-chest-title');
-            
-            if (editorTitle && previewTitle && settings.titleOffsetX !== undefined && settings.titleOffsetY !== undefined) {
-                console.log('util.applySettings: Applying title offsets:', {
-                    titleOffsetX: settings.titleOffsetX,
-                    titleOffsetY: settings.titleOffsetY
-                });
-                
-                editorTitle.style.left = `${settings.titleOffsetX}px`;
-                editorTitle.style.top = `${settings.titleOffsetY + 12}px`;
-                editorTitle.style.fontSize = `${10 * (Number(settings.titleFontScaleFactor) || 1.0)}px`;
-                editorTitle.style.color = util.rgbArrayToHex(settings.titleColor || [1.0, 1.0, 1.0]);
-                console.log('util.applySettings: Set editor title position:', {
-                    left: editorTitle.style.left,
-                    top: editorTitle.style.top
-                });
-                
-                previewTitle.style.left = `${settings.titleOffsetX}px`;
-                previewTitle.style.top = `${settings.titleOffsetY + 12}px`;
-                previewTitle.style.fontSize = `${10 * (Number(settings.titleFontScaleFactor) || 1.0)}px`;
-                previewTitle.style.color = util.rgbArrayToHex(settings.titleColor || [1.0, 1.0, 1.0]);
-                console.log('util.applySettings: Set preview title position:', {
-                    left: previewTitle.style.left,
-                    top: previewTitle.style.top
-                });
-            } else {
-                console.log('util.applySettings: Title offset values are undefined, skipping title positioning');
-            }
-            
-            // Apply close button visibility to both editor and preview
-            if ('showCloseButton' in settings) {
-                try {
-                    const editorCloseButton = editorChestPanel?.querySelector('.chest-close-button');
-                    const previewCloseButton = previewChestPanel?.querySelector('.chest-close-button');
-                    
-                    console.log('util.applySettings: Applying close button setting:', settings.showCloseButton);
-                    
-                    if (editorCloseButton) {
-                        editorCloseButton.style.display = settings.showCloseButton ? 'block' : 'none';
-                        console.log('util.applySettings: Set editor close button display to:', editorCloseButton.style.display);
-                    }
-                    
-                    if (previewCloseButton) {
-                        previewCloseButton.style.display = settings.showCloseButton ? 'block' : 'none';
-                        console.log('util.applySettings: Set preview close button display to:', previewCloseButton.style.display);
-                    }
-                } catch (error) {
-                    console.error('util.applySettings: Error applying close button setting:', error);
-                }
-            } else {
-                console.log('util.applySettings: showCloseButton property not found in settings, skipping close button update');
-            }
-        } catch (error) {
-            console.error('util.applySettings: Error applying settings:', error);
-        }
-        
-        // Apply layer to the component container (where user places components)
-        const editorComponentContainer = document.querySelector('.editor-canvas .component-container');
-        const previewComponentContainer = document.querySelector('.preview-canvas .component-container');
-        
-        if (editorComponentContainer) {
-            editorComponentContainer.style.zIndex = settings.mainPanelLayer;
-        }
-        
-        if (previewComponentContainer) {
-            previewComponentContainer.style.zIndex = settings.mainPanelLayer;
-        }
-
-        // Parent height changes alter center/bottom anchor calculations.
-        if (typeof editor !== 'undefined' && editor.refreshComponentLayouts) {
-            requestAnimationFrame(() => editor.refreshComponentLayouts());
-        }
+    zoomCanvas(canvas, level) {
+        const panel = canvas.querySelector('.chest-panel');
+        const height = parseFloat(panel.style.height) || defaultSettings.mainPanelHeight;
+        canvas.style.setProperty('--scaled-width', `${176 * level}px`);
+        canvas.style.setProperty('--scaled-height', `${height * level}px`);
+        panel.style.transform = `scale(${level})`;
     }
 };

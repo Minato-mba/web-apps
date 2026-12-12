@@ -4,7 +4,7 @@
 }
 
 .preview-canvas {
-    background-image: url('https://cdn.jsdelivr.net/gh/Mojang/bedrock-samples@main/resource_pack/textures/ui/panorama_0.png');
+    background-image: linear-gradient(#101216a8, #101216a8), url('https://cdn.jsdelivr.net/gh/Mojang/bedrock-samples@main/resource_pack/textures/ui/panorama_0.png');
     background-size: cover;
     background-repeat: no-repeat;
     background-position: center;
@@ -16,19 +16,6 @@
     overflow: hidden;
     border-radius: 6px;
     box-shadow: inset 0 0 15px rgba(0, 0, 0, 0.4);
-}
-
-.chest-panel-background {
-    background-color: rgba(16, 18, 22, 0.7);
-    height: 500%;
-    width: 100%;
-    position: absolute;
-    top: -200%;
-    left: 0;
-    overflow: hidden;
-    display: flex;
-    align-items: center;
-    justify-content: center;
 }
 
 .preview-canvas .component-container {
@@ -263,3 +250,29 @@
     white-space: nowrap;
     text-shadow: none;
 }
+
+
+.preview-component:is(.container-item, .container-item-with-picture, .container-type),
+.preview-component .dynamic-grid-slot {
+    pointer-events: auto;
+    cursor: pointer;
+    position: relative;
+}
+.component-container .preview-component { position: absolute; }
+.preview-component.slot-selected, .preview-component .dynamic-grid-slot.slot-selected {
+    background: var(--selected-slot) center / 100% 100% no-repeat #a4b89b !important;
+    border-color: transparent;
+    outline: 1px solid white;
+    outline-offset: -1px;
+}
+@media (hover: hover) {
+    .preview-component:is(.container-item, .container-item-with-picture, .container-type):hover::before,
+    .preview-component .dynamic-grid-slot:hover::before {
+        content: "";
+        position: absolute;
+        inset: 1px;
+        background: var(--highlight-slot) center / 100% 100%;
+        opacity: .8;
+    }
+}
+.preview-canvas .inventory-label { color: #404040; }

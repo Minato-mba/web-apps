@@ -21,6 +21,14 @@ for (const anchorFrom of Object.keys(layout.anchors)) {
     }
 }
 
+// An unequal pair catches accidental reversal of Bedrock's parent/child anchors.
+assert.deepEqual(layout.getTopLeft({
+    x: -4, y: 3, width: 18, height: 12,
+    anchor_from: 'bottom_right', anchor_to: 'center'
+}, parent), { left: 149, top: 51 });
+assert.equal(layout.contentHeight({ mainPanelHeight: 166 }), 62);
+assert.equal(layout.contentHeight({ mainPanelHeight: 220 }), 116);
+
 const centered = {
     x: 0,
     y: 0,

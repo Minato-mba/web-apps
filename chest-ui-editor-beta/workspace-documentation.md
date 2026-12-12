@@ -5,7 +5,7 @@ This guide provides comprehensive documentation for developing and extending the
 ## Project Overview
 
 ### Purpose
-A desktop-focused web application that allows users to:
+A web application that allows users to:
 - Visually design custom chest UIs using drag-and-drop components
 - Preview designs in real-time
 - Export designs as ready-to-use Minecraft Bedrock resource packs
@@ -17,13 +17,13 @@ A desktop-focused web application that allows users to:
 - **Secondary:** Mobile (`mobile.js`, `mobile.css`) - touch placement, properties drawer, preview; test coarse-pointer layouts when changing editor UI
 
 ### Core Workflow
-1. User drags components from palette onto 162x54px canvas (representing 9x3 chest grid)
+1. User drags components from palette onto a 162 px wide canvas (the default 9×3 slot grid is 54 px tall)
 2. Components are positioned and configured via properties panel
 3. Live preview shows how UI will appear in-game
 4. Export generates complete JSON UI file + resource pack ZIP
 
 ### In-Game Integration
-- Generated UI triggers when player opens chest named `Display Name` (special formatting codes)
+- Generated UI triggers when player opens a chest named with the configured trigger title, including any formatting codes
 - Uses `container_items` collection binding
 - Requires custom entity with matching inventory size OR use vanilla containers
 - UI behavior controlled via Script API
@@ -43,8 +43,9 @@ chest-ui-editor/
 │   ├── export.js           # ZIP export & Import ZIP
 │   ├── imageManager.js     # Image upload & management system
 │   ├── mobile.js           # Mobile view handling
-│   ├── preview.js          # Live preview & JSON UI generation
-│   ├── project-format.js   # formatVersion 2 - build/validate/apply/persist
+│   ├── preview.js          # Live preview and zoom
+│   ├── json-ui.js          # Bedrock UI generation
+│   ├── project-format.js   # formatVersion 3 - build/validate/apply/persist
 │   ├── properties.js       # Properties panel management
 │   ├── templates.js        # Pre-built template definitions
 │   └── util.js             # Utility functions (localStorage, ZIP helpers)
@@ -80,7 +81,7 @@ chest-ui-editor/
 - Component factory function `createComponent()`
 - Auto-increment collection index system via `getNextCollectionIndex()`
 - Rendering logic (editor view vs preview view)
-- JSON generation per component type
+- Texture URL and export path helpers
 
 **layout.js:**
 - Shared Bedrock anchor and offset geometry for editor, preview, dragging, and export
@@ -99,15 +100,13 @@ chest-ui-editor/
 - Resource pack ZIP generation using JSZip library
 - Texture path extraction from JSON UI
 - User-uploaded image handling
-- Placeholder texture generation for missing assets
+- Packages bundled art and uploads while preserving vanilla and external pack references
 - Manifest.json generation
 - Path remapping (user_uploaded: → textures/ui/custom/)
 
-**preview.js:**
-- Generates complete JSON UI from component list
-- Adds component-specific element definitions to JSON
-- Image template system for conditional rendering
-- Zoom controls for preview canvas
+**json-ui.js** generates the chest screen modifications, named layouts, and shared templates. `createControl()` handles both tab children and root controls. The export code and code viewer both use `preview.generateProjectJSON()` to call `jsonUi.generate()`.
+
+**preview.js** maintains a map of rendered controls by component ID. Movement updates the element position. Rebuild the fragment when the active tab or layout changes.
 
 **imageManager:**
 - Stores uploaded images in memory (Base64)
@@ -126,7 +125,7 @@ Each component type is defined in `componentTypes` object with:
 - `template` - HTML template selector for properties panel
 - `render(component)` - Renders component in editor canvas
 - `renderPreview(component)` - Renders component in preview
-- `generateJSON(component)` - Exports component data
+- `jsonUi.createControl()` in `scripts/json-ui.js` handles Bedrock export for all component types.
 
 ### Component Data Structure
 
@@ -466,13 +465,7 @@ Generates 10 conditional image layers:
 
 **Child components:** Dropped while a tab is active get `tab_parent_id` = that tab’s `id`. `editor.setActiveTab(tabId)` switches visible children.
 
-**Export (`preview.createTabsLayout()`):**
-- Tab bar: `tab_toggle` controls with `$name: toggleN`, `common_toggles.light_text_toggle` pattern
-- Each page: `panel` at `100%` × `100%` with `#visible` binding to `source_control_name: toggleN` (short names, not `tab_component_*` ids)
-- Page children exported via `createNestedComponentControl()`
-- Tabs disable `usesCollectionHost` shortcut only for `dynamic_grid`, not for `tab`
-
-**Editor rendering:** `<motion.div class="editor-component button tab">` (not `<button>`) to avoid global `button { border-radius }` in `main.css`. Mouse handlers must use string concatenation for `classList`, not template literals evaluated at render time.
+**Export** uses `jsonUi.tabControls()`. Each full-size collection panel binds visibility to its toggle. The parent content panel provides the same coordinate system for tab buttons, page children, and ordinary controls.
 
 **Palette icon:** `assets/images/tab.png`
 
@@ -489,9 +482,7 @@ Generates 10 conditional image layers:
 - `show_background` - toggle scroll panel background image
 - `slot_background_texture`, `slot_selected_texture`, `slot_highlight_texture` - per-cell slot art (shared with container item defaults)
 
-**Editor:** Fake scrollbar preview; column count derived from width minus scrollbar width.
-
-**Export:** Dedicated branch in `preview.js`; textures extracted in `export.js` / `extractTexturesFromComponents()`
+The preview uses a scrollable CSS grid. `jsonUi.gridControl()` exports a named grid based on `common.container_grid` inside `common.scrolling_panel`. The grid uses the container's actual item count.
 
 ### 11. Label
 
@@ -540,146 +531,17 @@ Generates 10 conditional image layers:
 
 ## JSON UI Generation System
 
-### Generation Flow
+### Generation flow
 
-1. **Component Collection** (`preview.generateJSON()`)
-   - Iterates through all editor components
-   - Converts each to JSON UI control structure
+1. `chestUiManager.getExportUis()` captures the active layout and returns a snapshot of all chest UIs.
+2. `jsonUi.generate(uis)` adds title conditions to the vanilla small and large chest screens. Each layout inherits one shared chest panel. Only the new custom UI file needs registration in `_ui_defs.json`.
+3. `createControl()` emits one uniquely named instance per component, including repeated indices. `addComponentDefinitions()` adds shared definitions once per project.
+4. `exporter.getExportFiles()` maps each object to its resource pack filename. The code viewer uses the same mapping.
+5. `exporter.getBundledTextures()` collects local images through `imageManager.bundledUrl()`. Uploaded PNGs are stored separately under `textures/ui/custom/`.
 
-2. **Screen Structure** (Fixed template)
-   ```json
-   {
-     "namespace": "chest",
-     "small_chest_screen@common.inventory_screen_common": {
-       "variables": [
-         {
-           "requires": "($text = 'Display Name')",
-           "$screen_content": "chest.custom"
-         }
-       ]
-     },
-     "custom": { /* main panel structure */ },
-     "small_chest_custom_panel_top_half": { /* top section */ },
-     "small_chest_custom_panel": { /* collection panel with components */ }
-   }
-   ```
+### Canvas coordinates
 
-3. **Component Definitions** (`addComponentDefinitions()`)
-   - Adds element type definitions based on which component types are used
-   - Only includes definitions for components actually in the design
-   - Example: If design has progress_bar → adds `"progress_bar": {...}` definition
-
-4. **Image Template System**
-   ```json
-   {
-     "image_template": {
-       "type": "image",
-       "texture": "$texture",
-       "bindings": [
-         {
-           "binding_name": "#hover_text",
-           "binding_type": "collection",
-           "binding_collection_name": "container_items"
-         },
-         {
-           "binding_type": "view",
-           "source_property_name": "( #hover_text - ('%.6s' * #hover_text) = $binding_text)",
-           "target_property_name": "#visible"
-         }
-       ]
-     }
-   }
-   ```
-
-   Used by: progress_bar, on_off_item, container_type for conditional visibility
-
-### Collection Panel Pattern
-
-All interactive components (container_item variants) are placed in:
-```json
-{
-  "small_chest_custom_panel": {
-    "type": "collection_panel",
-    "size": [162, 54],
-    "$item_collection_name": "container_items",
-    "collection_name": "container_items",
-    "controls": [
-      // All components added here as individual controls
-    ]
-  }
-}
-```
-
-**Why collection_panel?**
-- Binds entire panel to `container_items` collection
-- Each child control can access collection via `collection_index`
-- Enables per-slot data binding (#hover_text, #item_id_aux, etc.)
-
-### Canvas Coordinate System
-
-- **Canvas Size:** 162x54 pixels (matches vanilla small chest)
-- **Origin:** Top-left (0, 0)
-- **Standard Grid:** 9 columns × 3 rows
-- **Standard Slot:** 18x18 pixels
-- **Standard Spacing:** 18px between slot origins
-- **Vanilla Layout:**
-  - Row 0: Y=9, Columns 0-8: X=7,25,43,61,79,97,115,133,151
-  - Row 1: Y=27
-  - Row 2: Y=45
-
-### Component Naming Convention
-
-**Format:** `item{collection_index}@chest.{component_type}`
-
-Examples:
-- `item0@chest.container_item`
-- `item5@chest.progress_bar`
-- `item8@chest.pot`
-
-**Special Cases:**
-- Images: `image_{index}` (no @ syntax, direct definition)
-- Labels: `name` (single static name, no indexing)
-
-## Image Management System
-
-### Upload Flow
-
-1. User selects image file
-2. `imageManager.storeImage()` reads file as Base64 Data URL
-3. Generates unique name: `custom_{sanitized_filename}_{timestamp}_{random}`
-4. Stores in memory: `imageManager.uploadedImages[path]`
-
-### Path Format
-
-**In Editor:**
-```
-user_uploaded:custom_myimage_abc123xyz
-```
-
-**In Export:**
-```
-textures/ui/custom/custom_myimage_abc123xyz
-```
-
-### Export Process
-
-1. Extract all texture paths from JSON UI
-2. For each `user_uploaded:` path:
-   - Convert Base64 to binary blob
-   - Add to ZIP: `textures/ui/custom/{imagename}.png`
-   - Update JSON UI path to `textures/ui/custom/{imagename}`
-3. For vanilla texture paths:
-   - Try to fetch from `../assets/images/`
-   - If missing, generate procedural placeholder (colored grid with filename)
-
-### Placeholder Texture Generation
-
-When texture not found:
-- Creates 64x64 canvas
-- Fills with color based on filename hash (consistent color per name)
-- Draws 8px grid
-- Renders filename text
-- Purpose: Prevents broken resource pack, easy to identify missing assets
+The 176 px panel has a 7 px inset on each side. The 162 px wide content area starts 12 px down and ends above the 92 px inventory. A component's `anchor_to` lands on the parent's `anchor_from` plus its offset. Earlier v3 saves inverted these roles. `projectFormat.migrate()` swaps them once and `build()` records `anchorConvention: "bedrock"`.
 
 ## Project Persistence
 
@@ -729,22 +591,14 @@ Settings-only updates and Import ZIP also call `projectFormat.persistLocal(proje
 **Export Structure:**
 ```
 ChestUI_ResourcePack.zip
-├── manifest.json                    # Resource pack manifest
-├── ui/
-│   └── chest_screen.json            # Generated JSON UI
-├── textures/ui/
-│   ├── custom/                      # User-uploaded images
-│   │   └── custom_image_abc.png
-│   ├── progress_bar/                # Component textures
-│   │   ├── progress_bar.png
-│   │   ├── progress_bar0.png
-│   │   └── ... (progress_bar1-9)
-│   ├── on_off/
-│   │   ├── on_off.png
-│   │   └── on_off_active.png
-│   └── pot/
-│       └── pot.png
-└── chest_ui_data.json               # Same v3 project payload as browser save (formatVersion: 3)
+├── ChestUI_ResourcePack/
+│   ├── manifest.json
+│   ├── ui/
+│   │   ├── _ui_defs.json
+│   │   ├── custom_chest_ui.json
+│   │   └── chest_screen.json
+│   └── textures/ui/                 # Bundled art and custom/ uploads when present
+└── chest_ui_data.json
 ```
 
 **Import Process:**
@@ -777,17 +631,6 @@ my_new_component: {
   },
   renderPreview: (component) => {
     return `<div class="preview-component my-component" ...></div>`;
-  },
-  generateJSON: (component) => {
-    return {
-      type: "my_new_component",
-      collection_index: component.properties.collection_index,
-      myProperty: component.properties.myProperty,
-      x: component.x,
-      y: component.y,
-      width: component.width,
-      height: component.height
-    };
   }
 }
 ```
@@ -822,32 +665,7 @@ my_new_component: {
 }
 ```
 
-5. **Add JSON UI generation logic (preview.js):**
-
-In `generateJSON()` controls loop:
-```javascript
-else if (component.type === 'my_new_component') {
-  const index = Number(component.properties.collection_index);
-  const controlName = `item${index}@chest.my_new_component`;
-  
-  controls.push({
-    [controlName]: {
-      "collection_index": index,
-      "offset": [component.x, component.y],
-      // ... component-specific properties
-    }
-  });
-}
-```
-
-In `addComponentDefinitions()`:
-```javascript
-if (components.some(c => c.type === 'my_new_component')) {
-  json.my_new_component = {
-    // Element definition that components inherit from
-  };
-}
-```
+5. Add a case to `jsonUi.createControl()` in `scripts/json-ui.js`. Use its `instance()` helper for layout and naming. Add reusable definitions only for the types present.
 
 6. **Update collection index handling if needed:**
 
@@ -885,7 +703,7 @@ const needsIndex = ['container_item', 'container_item_with_picture',
 **Error Handling:**
 - Console.error for development debugging
 - Alert for user-facing errors
-- Graceful degradation (missing textures → placeholders)
+- Report missing bundled textures during export
 - Validate user input before processing
 
 ### Testing Checklist
@@ -906,7 +724,7 @@ When adding features:
 ### JSON UI Validation
 
 **Common Issues:**
-1. **Missing texture paths** - Export includes placeholders
+1. **Missing texture paths** - Check bundled images and active pack dependencies
 2. **Invalid collection_index** - Must be sequential from 0
 3. **Wrong anchor points** - Always use top_left for positioned components
 4. **Layer conflicts** - Keep consistent layer hierarchy
@@ -1065,7 +883,7 @@ This editor specializes in:
 
 **Understanding Component System:**
 - Read `scripts/components.js` - Component type definitions
-- Read `scripts/preview.js` - JSON UI generation logic
+- Read `scripts/json-ui.js` - JSON UI generation logic
 
 **Understanding Export:**
 - Read `scripts/export.js` - Resource pack creation
@@ -1116,21 +934,21 @@ templates: {
 Common modifications:
 - Change resource pack name/description in `generateManifestJson()`
 - Add additional files to ZIP in `createResourcePackZip()`
-- Modify texture path handling in `updateImagePath()`
+- Modify texture path handling in `getExportTexturePath()` and `imageManager.bundledUrl()`
 
 ### Task: Add Component Property
 
 1. Update `componentTypes[type].defaultProps`
 2. Add HTML input in template
 3. Update `render()` and `renderPreview()` to use property
-4. Update JSON generation in `preview.js` to include property
+4. Update JSON generation in `json-ui.js` to include property
 
 ### Task: Modify Canvas Size
 
 **Warning:** Changing canvas size affects all templates and vanilla compatibility
 
 **Files to modify:**
-- `preview.js` - Update `small_chest_custom_panel` size
+- `json-ui.js` - Update the root panel size
 - `styles/preview.css` - Update `.chest-panel` dimensions
 - `scripts/editor.js` - Update canvas constraints
 
@@ -1238,7 +1056,7 @@ Common modifications:
 **Check:**
 - Is component in components array? (check editor.getComponents())
 - Does component have valid collection_index?
-- Is JSON generation logic in preview.js handling this type?
+- Is JSON generation logic in json-ui.js handling this type?
 - Is element definition added in addComponentDefinitions()?
 
 ### Texture Not Loading
@@ -1438,5 +1256,3 @@ When extending this editor:
 - Examine existing component implementations
 - Study template examples
 - Test changes in isolation before integration
-
-

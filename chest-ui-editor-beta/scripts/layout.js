@@ -2,12 +2,17 @@
  * Shared Bedrock JSON UI geometry helpers.
  *
  * Component x/y values are Bedrock offsets, not CSS top/left coordinates.
- * The rendered top-left is derived from anchor_to (parent), anchor_from
+ * The rendered top-left is derived from anchor_from (parent), anchor_to
  * (component), offset, and component size.
  */
 const jsonUiLayout = {
     DEFAULT_PARENT_WIDTH: 162,
-    DEFAULT_PARENT_HEIGHT: 54,
+    DEFAULT_PARENT_HEIGHT: 62,
+
+    contentHeight(settings) {
+        // 12px above the content and 92px for the fixed inventory and hotbar.
+        return Math.max(1, (Number(settings?.mainPanelHeight) || 166) - 104);
+    },
     DEFAULT_ANCHOR: 'top_left',
     anchors: {
         top_left: [0, 0],
@@ -28,10 +33,10 @@ const jsonUiLayout = {
 
     normalizeComponent: function (component) {
         if (!component) return component;
-        component.anchor_from = this.anchors[component.anchor_from]
+        component.anchor_from = Object.hasOwn(this.anchors, component.anchor_from)
             ? component.anchor_from
             : this.DEFAULT_ANCHOR;
-        component.anchor_to = this.anchors[component.anchor_to]
+        component.anchor_to = Object.hasOwn(this.anchors, component.anchor_to)
             ? component.anchor_to
             : this.DEFAULT_ANCHOR;
         component.x = this.normalizeNumber(component.x);
@@ -42,8 +47,8 @@ const jsonUiLayout = {
     },
 
     getParentSize: function (container, fallbackHeight = null) {
-        const width = container?.clientWidth || container?.offsetWidth || this.DEFAULT_PARENT_WIDTH;
-        const height = container?.clientHeight || container?.offsetHeight ||
+        const width = Number.parseFloat(container?.style?.width) || container?.clientWidth || container?.offsetWidth || this.DEFAULT_PARENT_WIDTH;
+        const height = Number.parseFloat(container?.style?.height) || container?.clientHeight || container?.offsetHeight ||
             fallbackHeight || this.DEFAULT_PARENT_HEIGHT;
         return {
             width: this.normalizeNumber(width, this.DEFAULT_PARENT_WIDTH),
@@ -60,8 +65,8 @@ const jsonUiLayout = {
         const from = this.anchors[component.anchor_from];
         const to = this.anchors[component.anchor_to];
         return {
-            left: (to[0] * parent.width) + component.x - (from[0] * component.width),
-            top: (to[1] * parent.height) + component.y - (from[1] * component.height)
+            left: (from[0] * parent.width) + component.x - (to[0] * component.width),
+            top: (from[1] * parent.height) + component.y - (to[1] * component.height)
         };
     },
 
@@ -73,13 +78,13 @@ const jsonUiLayout = {
 
         const from = this.anchors[component.anchor_from];
         const to = this.anchors[component.anchor_to];
-        component.x = this.round(topLeft.left + (from[0] * component.width) - (to[0] * parentSize.width));
-        component.y = this.round(topLeft.top + (from[1] * component.height) - (to[1] * parentSize.height));
+        component.x = this.round(topLeft.left + (to[0] * component.width) - (from[0] * parentSize.width));
+        component.y = this.round(topLeft.top + (to[1] * component.height) - (from[1] * parentSize.height));
     },
 
-    applyToElement: function (element, component, container) {
+    applyToElement: function (element, component, container, parentSize) {
         if (!element || !component) return;
-        const position = this.getTopLeft(component, this.getParentSize(container || element.parentElement));
+        const position = this.getTopLeft(component, parentSize || this.getParentSize(container || element.parentElement));
         element.style.left = `${position.left}px`;
         element.style.top = `${position.top}px`;
         element.dataset.anchorFrom = component.anchor_from;

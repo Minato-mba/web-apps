@@ -2,6 +2,15 @@
 
 ---
 
+## Unreleased
+
+- Switched exports to vanilla container slots and scrolling panels with touch support. Corrected selected-slot textures in existing projects.
+- Added large chest routing, shared definitions, unique component names, and separate views of the three generated JSON files.
+- Fixed mixed anchors, repeated slot indices, tab placement, uploaded texture restoration, and packaging of local component art.
+- Added tap placement over existing components, mobile undo and redo, automatic zoom, and interactive preview slots and tabs.
+- Batched project and template rendering. Moving components preserves unrelated preview elements.
+- Starting a new project leaves the browser save intact until you save again. Reset clears the browser save.
+
 ## [3.0.0] - 2026-09-21
 
 ### Added

@@ -27,28 +27,16 @@ const templates = {
             return;
         }
 
-        editor.clearComponents();
-
-        const templateResult = this.templates[templateName]();
-        const templateComponents = Array.isArray(templateResult) ? templateResult : (templateResult.components || []);
-        templateComponents.forEach(component => {
-            editor.addComponent(component);
-        });
-
-        // Apply active UI's settings after loading template
-        const activeUi = chestUiManager.getActiveUi();
-        if (activeUi && activeUi.settings) {
-            if (!Array.isArray(templateResult) && templateResult.settings) {
-                Object.assign(activeUi.settings, templateResult.settings);
-            }
-            util.applySettings(activeUi.settings);
-            chestUiManager.updateTitleDisplay(activeUi);
-            if (typeof preview !== 'undefined') {
-                preview.updatePreviewWithSettings(editor.getComponents(), activeUi.settings);
-            }
-        } else if (typeof preview !== 'undefined') {
-            preview.updatePreview(editor.getComponents());
+        const result = this.templates[templateName]();
+        const active = chestUiManager.getActiveUi();
+        if (active) {
+            active.settings.mainPanelHeight = result.settings?.mainPanelHeight || defaultSettings.mainPanelHeight;
         }
+        mobile.cancelPlacement();
+        editor.replaceComponents(Array.isArray(result) ? result : result.components);
+        if (active) util.applySettings(active.settings);
+        editor.saveState(`Load ${templateName} template`);
+        mobile.closeDrawer();
     },
     templates: {
         
@@ -106,12 +94,6 @@ const templates = {
 
         Cooking_Pot: function () {
             const components = [];
-
-
-            const label = createTemplateComponent('label', 23, -9);
-            label.properties.text = "Cooking Pot";
-            label.properties.color = [0.25, 0.25, 0.25];
-            components.push(label);
 
 
             for (let row = 0; row < 2; row++) {
@@ -187,7 +169,7 @@ const templates = {
             progressBar.properties.value = 3;
             components.push(progressBar);
 
-            return components;
+            return { components, settings: { mainPanelHeight: 184 } };
         },
 
 

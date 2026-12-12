@@ -1,5 +1,6 @@
 const editor = {
     components: [],
+    elements: new Map(),
     selectedComponent: null,
     selectedComponents: [],  // Array for multi-select
     lastClickedComponent: null,  // For Shift+Click range selection
@@ -7,7 +8,6 @@ const editor = {
     history: [],  // Undo/redo history
     historyIndex: -1,  // Current position in history
     maxHistorySize: 50,  // Maximum history entries
-    isRestoringState: false,  // Flag to prevent history during restore
     snapToGrid: false,
     zoomLevel: 1,
 
@@ -23,14 +23,13 @@ const editor = {
         this.updateComponentList();
         this.setupZoom();
         
-        // Save initial empty state
-        this.saveState('Initial state');
+
     },
 
     setupEventListeners: function () {
         const toggleGridButton = document.getElementById('toggle-grid');
-        toggleGridButton.addEventListener('click', () => {
-            this.canvas.parentElement.classList.toggle('grid-on');
+        toggleGridButton.addEventListener('change', () => {
+            this.canvas.parentElement.classList.toggle('grid-on', toggleGridButton.checked);
         });
 
         const snapToGridCheckbox = document.getElementById('snap-to-grid');
@@ -39,26 +38,9 @@ const editor = {
             e.target.blur();
         });
 
-        // Store click handler flag at module level so selection box can access it
-        this.ignoreNextCanvasClick = false;
-        
-        this.canvas.addEventListener('click', e => {
-            // Ignore click if we just finished a selection box
-            if (this.ignoreNextCanvasClick) {
-                this.ignoreNextCanvasClick = false;
-                return;
-            }
-            
-            if (e.target === this.canvas) {
-                this.selectComponent(null);
-            }
-        });
-
         document.addEventListener('keydown', e => {
-            const blockingOverlay = [...document.querySelectorAll(
-                '.settings-modal, #code-viewer-modal, .mobile-component-drawer.open, .mobile-templates-drawer.open, .mobile-properties-drawer.open, .mobile-components-list-drawer.open'
-            )].some(element => element.offsetParent !== null);
-            if (blockingOverlay) return;
+            if (document.querySelector('dialog[open]') ||
+                [...document.querySelectorAll('.settings-modal')].some(el => el.getClientRects().length)) return;
 
             const isEditingField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) ||
                 e.target.isContentEditable;
@@ -103,9 +85,7 @@ const editor = {
                 });
 
                 // Save state once after all arrow key movements
-                if (!this.isRestoringState) {
-                    this.saveState('Move with arrow keys');
-                }
+                this.saveState('Move with arrow keys');
             }
 
             // Keyboard shortcuts for copy/paste/cut/undo/redo/select all
@@ -141,560 +121,159 @@ const editor = {
         });
     },
 
-    setupCanvasDragDrop: function () {
-        this.canvas.addEventListener('dragover', e => {
-            e.preventDefault();
-        });
-
-        this.canvas.addEventListener('drop', e => {
-            e.preventDefault();
-
-            const type = e.dataTransfer.getData('component-type');
-            if (!type) return;
-
-            const rect = this.canvas.getBoundingClientRect();
-            // Account for browser zoom
-            const scaleX = rect.width / this.canvas.offsetWidth;
-            const scaleY = rect.height / this.canvas.offsetHeight;
-            let x = (e.clientX - rect.left) / scaleX;
-            let y = (e.clientY - rect.top) / scaleY;
-
-            if (this.snapToGrid) {
-                x = util.snapToGrid(x);
-                y = util.snapToGrid(y);
-            }
-
-            const component = createComponent(type, x, y);
-            this.addComponent(component);
-            this.selectComponent(component);
-        });
-
-        const componentItems = document.querySelectorAll('.component-item');
-        componentItems.forEach(item => {
-            item.addEventListener('dragstart', e => {
-                const type = item.getAttribute('data-type');
-                e.dataTransfer.setData('component-type', type);
+    setupCanvasDragDrop() {
+        const palette = document.querySelectorAll('.component-item');
+        for (const item of palette) {
+            item.addEventListener('dragstart', event => {
+                event.dataTransfer.setData('component-type', item.dataset.type);
             });
-
-            item.addEventListener('touchstart', e => {
-                e.preventDefault();
-
-                const type = item.getAttribute('data-type');
-                this.currentTouchComponent = {
-                    type: type,
-                    element: item
-                };
-
-                item.classList.add('touch-dragging');
-            }, { passive: false });
+            item.addEventListener('click', () => mobile.beginPlacement(item.dataset.type));
+        }
+        this.canvas.addEventListener('dragover', event => event.preventDefault());
+        this.canvas.addEventListener('drop', event => {
+            event.preventDefault();
+            this.placeComponent(event.dataTransfer.getData('component-type'), event);
         });
-
-        this.canvas.addEventListener('touchend', e => {
-            if (!this.currentTouchComponent) return;
-
-            e.preventDefault();
-
-            const touch = e.changedTouches[0];
-            const rect = this.canvas.getBoundingClientRect();
-
-            if (touch.clientX >= rect.left && touch.clientX <= rect.right &&
-                touch.clientY >= rect.top && touch.clientY <= rect.bottom) {
-
-                // Account for browser zoom
-                const scaleX = rect.width / this.canvas.offsetWidth;
-                const scaleY = rect.height / this.canvas.offsetHeight;
-                let x = (touch.clientX - rect.left) / scaleX;
-                let y = (touch.clientY - rect.top) / scaleY;
-
-                if (this.snapToGrid) {
-                    x = util.snapToGrid(x);
-                    y = util.snapToGrid(y);
-                }
-
-                const component = createComponent(this.currentTouchComponent.type, x, y);
-                this.addComponent(component);
-                this.selectComponent(component);
-            }
-
-            this.currentTouchComponent.element.classList.remove('touch-dragging');
-            this.currentTouchComponent = null;
-        }, { passive: false });
-
-        document.body.addEventListener('touchend', e => {
-            if (this.currentTouchComponent && this.currentTouchComponent.element) {
-                if (this.currentTouchComponent.element.classList) {
-                    this.currentTouchComponent.element.classList.remove('touch-dragging');
-                }
-                this.currentTouchComponent = null;
-            }
-        });
-
-        document.body.addEventListener('touchmove', e => {
-            if (this.currentTouchComponent) {
-                e.preventDefault();
-            }
-        }, { passive: false });
     },
 
-    setupComponentDragging: function () {
-        let draggedComponent = null;
-        let startX = 0;
-        let startY = 0;
-        let componentOffsets = [];  // Store offsets for all selected components
-        let isSelectionBoxActive = false;
-        let selectionBox = null;
-        let selectionStartX = 0;
-        let selectionStartY = 0;
-        let justFinishedSelectionBox = false;  // Flag to prevent immediate click after selection box
-
-        // Attach to the entire editor canvas area for maximum click area
-        const clickArea = this.editorCanvas;
-        
-        clickArea.addEventListener('mousedown', e => {
-            // Ignore clicks right after selection box finishes
-            if (justFinishedSelectionBox) {
-                justFinishedSelectionBox = false;
-                return;
-            }
-
-            // Don't start selection on close button or other non-canvas elements
-            if (e.target.classList.contains('chest-close-button') || 
-                e.target.classList.contains('inventory-cell') ||
-                e.target.classList.contains('hotbar-cell')) {
-                return;
-            }
-
-            const component = this.findComponentElement(e.target);
-            
-            // If clicking on a component, handle component dragging or multi-select
-            if (component) {
-                const componentId = component.getAttribute('data-id');
-                draggedComponent = this.getComponentById(componentId);
-
-                if (!draggedComponent) return;
-
-                // Handle multi-select with Ctrl/Cmd key (with or without Shift)
-                if (e.ctrlKey || e.metaKey) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    this.toggleComponentSelection(draggedComponent);
-                    return; // Don't start dragging when Ctrl+clicking for multi-select
-                }
-
-                e.preventDefault();
-
-                // If clicked component is not in current selection, make it the only selection
-                if (!this.selectedComponents.includes(draggedComponent)) {
-                    this.selectComponent(draggedComponent);
-                }
-
-                // Get mouse position relative to canvas accounting for scale
-                const rect = this.canvas.getBoundingClientRect();
-                startX = (e.clientX - rect.left);
-                startY = (e.clientY - rect.top);
-
-                // Store initial positions for all selected components
-                const componentsToMove = this.selectedComponents.length > 0 
-                    ? this.selectedComponents 
-                    : [draggedComponent];
-                
-                componentOffsets = componentsToMove.map(comp => ({
-                    component: comp,
-                    offsetX: comp.x,
-                    offsetY: comp.y
-                }));
-
-                document.addEventListener('mousemove', onMouseMove);
-                document.addEventListener('mouseup', onMouseUp);
-                return;
-            }
-            
-            // If clicking on empty area, start selection box (only if no Ctrl key)
-            if (e.ctrlKey || e.metaKey) {
-                return; // Don't start selection box when Ctrl is pressed
-            }
-            
-            e.preventDefault();
-            isSelectionBoxActive = true;
-            console.log('Starting selection box, isSelectionBoxActive:', isSelectionBoxActive);
-            
-            const rect = this.editorCanvas.getBoundingClientRect();
-            // Account for browser zoom by getting actual rendered dimensions
-            const scaleX = rect.width / this.editorCanvas.offsetWidth;
-            const scaleY = rect.height / this.editorCanvas.offsetHeight;
-            selectionStartX = (e.clientX - rect.left) / scaleX;
-            selectionStartY = (e.clientY - rect.top) / scaleY;
-            
-            // Create selection box element
-            selectionBox = document.createElement('div');
-            selectionBox.className = 'selection-box';
-            selectionBox.style.left = `${selectionStartX}px`;
-            selectionBox.style.top = `${selectionStartY}px`;
-            selectionBox.style.width = '0px';
-            selectionBox.style.height = '0px';
-            this.editorCanvas.appendChild(selectionBox);
-            
-            document.addEventListener('mousemove', onSelectionBoxMove);
-            document.addEventListener('mouseup', onSelectionBoxEnd, { capture: true });
-            // Add to editorCanvas directly to catch events inside
-            this.editorCanvas.addEventListener('mouseup', onSelectionBoxEnd, { capture: true });
-            // Also add to window as backup
-            window.addEventListener('mouseup', onSelectionBoxEnd, { capture: true });
-        });
-
-        const onSelectionBoxMove = (e) => {
-            if (!isSelectionBoxActive || !selectionBox) return;
-            
-            const rect = this.editorCanvas.getBoundingClientRect();
-            // Account for browser zoom
-            const scaleX = rect.width / this.editorCanvas.offsetWidth;
-            const scaleY = rect.height / this.editorCanvas.offsetHeight;
-            const currentX = (e.clientX - rect.left) / scaleX;
-            const currentY = (e.clientY - rect.top) / scaleY;
-            
-            const left = Math.min(selectionStartX, currentX);
-            const top = Math.min(selectionStartY, currentY);
-            const width = Math.abs(currentX - selectionStartX);
-            const height = Math.abs(currentY - selectionStartY);
-            
-            selectionBox.style.left = `${left}px`;
-            selectionBox.style.top = `${top}px`;
-            selectionBox.style.width = `${width}px`;
-            selectionBox.style.height = `${height}px`;
-            
-            // Real-time selection feedback
-            const boxLeft = left;
-            const boxTop = top;
-            const boxRight = left + width;
-            const boxBottom = top + height;
-            
-            // Clear previous highlights
-            const allComponents = this.canvas.querySelectorAll('.editor-component');
-            allComponents.forEach(el => el.classList.remove('selecting'));
-            
-            const allListItems = this.componentList.querySelectorAll('.component-list-item');
-            allListItems.forEach(el => el.classList.remove('selecting'));
-            
-            // Get component-container offset within editorCanvas
-            const canvasRect = this.canvas.getBoundingClientRect();
-            const editorRect = this.editorCanvas.getBoundingClientRect();
-            const offsetX = (canvasRect.left - editorRect.left) / scaleX;
-            const offsetY = (canvasRect.top - editorRect.top) / scaleY;
-            
-            // Highlight components within selection box
-            this.components.forEach(comp => {
-                const componentElement = this.canvas.querySelector(`[data-id="${comp.id}"]`);
-                if (!componentElement || componentElement.style.display === 'none') return;
-                const componentRect = componentElement.getBoundingClientRect();
-                const compLeft = (componentRect.left - editorRect.left) / scaleX;
-                const compTop = (componentRect.top - editorRect.top) / scaleY;
-                const compRight = (componentRect.right - editorRect.left) / scaleX;
-                const compBottom = (componentRect.bottom - editorRect.top) / scaleY;
-                
-                // Check if component intersects with selection box
-                if (compLeft < boxRight && compRight > boxLeft &&
-                    compTop < boxBottom && compBottom > boxTop) {
-                    
-                    const element = this.canvas.querySelector(`[data-id="${comp.id}"]`);
-                    if (element) {
-                        element.classList.add('selecting');
-                    }
-                    
-                    const listItem = this.componentList.querySelector(`[data-id="${comp.id}"]`);
-                    if (listItem) {
-                        listItem.classList.add('selecting');
-                    }
-                }
-            });
+    placeComponent(type, point) {
+        if (!Object.hasOwn(componentTypes, type)) return;
+        const rect = this.canvas.getBoundingClientRect();
+        const position = (value, start, scale, dimension, size) => {
+            const raw = (value - start) / scale;
+            const offset = this.snapToGrid ? util.snapToGrid(raw) : Math.round(raw);
+            return Math.max(0, Math.min(offset, dimension - size));
         };
+        const { defaultWidth, defaultHeight } = componentTypes[type];
+        const x = position(point.clientX, rect.left, rect.width / this.canvas.offsetWidth, this.canvas.offsetWidth, defaultWidth);
+        const y = position(point.clientY, rect.top, rect.height / this.canvas.offsetHeight, this.canvas.offsetHeight, defaultHeight);
+        const component = createComponent(type, x, y);
+        mobile.cancelPlacement();
+        this.addComponent(component);
+        this.selectComponent(component);
+    },
 
-        const onSelectionBoxEnd = (e) => {
-            console.log('onSelectionBoxEnd called:', {
-                isActive: isSelectionBoxActive,
-                target: e.target,
-                targetClass: e.target.className,
-                clientX: e.clientX,
-                clientY: e.clientY
-            });
-            
-            if (!isSelectionBoxActive) {
-                console.log('Selection box not active, returning early');
-                return;
-            }
-            
-            // Immediately set to false to prevent multiple calls
-            isSelectionBoxActive = false;
-            console.log('Processing selection box end');
-            
-            // Remove all listeners first to prevent duplicate calls
-            document.removeEventListener('mousemove', onSelectionBoxMove);
-            document.removeEventListener('mouseup', onSelectionBoxEnd, { capture: true });
-            this.editorCanvas.removeEventListener('mouseup', onSelectionBoxEnd, { capture: true });
-            window.removeEventListener('mouseup', onSelectionBoxEnd, { capture: true });
-            
-            // Get selection box dimensions
-            const rect = this.editorCanvas.getBoundingClientRect();
-            // Account for browser zoom
-            const scaleX = rect.width / this.editorCanvas.offsetWidth;
-            const scaleY = rect.height / this.editorCanvas.offsetHeight;
-            const currentX = (e.clientX - rect.left) / scaleX;
-            const currentY = (e.clientY - rect.top) / scaleY;
-            
-            const boxLeft = Math.min(selectionStartX, currentX);
-            const boxTop = Math.min(selectionStartY, currentY);
-            const boxRight = Math.max(selectionStartX, currentX);
-            const boxBottom = Math.max(selectionStartY, currentY);
-            
-            // Get component-container offset within editorCanvas
-            const canvasRect = this.canvas.getBoundingClientRect();
-            const editorRect = this.editorCanvas.getBoundingClientRect();
-            const offsetX = (canvasRect.left - editorRect.left) / scaleX;
-            const offsetY = (canvasRect.top - editorRect.top) / scaleY;
-            
-            // Find all components within the selection box
-            const selectedComps = [];
-            console.log('Box coords:', { boxLeft, boxTop, boxRight, boxBottom, offsetX, offsetY });
-            console.log('Component count:', this.components.length);
-            console.log('Editor zoom level:', this.zoomLevel);
-            
-            this.components.forEach(comp => {
-                const componentElement = this.canvas.querySelector(`[data-id="${comp.id}"]`);
-                if (!componentElement || componentElement.style.display === 'none') return;
-                const componentRect = componentElement.getBoundingClientRect();
-                const compLeft = (componentRect.left - editorRect.left) / scaleX;
-                const compTop = (componentRect.top - editorRect.top) / scaleY;
-                const compRight = (componentRect.right - editorRect.left) / scaleX;
-                const compBottom = (componentRect.bottom - editorRect.top) / scaleY;
-                
-                console.log(`Component ${comp.id}:`, { 
-                    x: comp.x, y: comp.y, 
-                    compLeft, compTop, compRight, compBottom,
-                    intersects: (compLeft < boxRight && compRight > boxLeft && compTop < boxBottom && compBottom > boxTop)
-                });
-                
-                // Check if component intersects with selection box
-                if (compLeft < boxRight && compRight > boxLeft &&
-                    compTop < boxBottom && compBottom > boxTop) {
-                    selectedComps.push(comp);
+    setupComponentDragging() {
+        const area = this.editorCanvas;
+        let gesture = null;
+        let frame = 0;
+        const draw = () => {
+            frame = 0;
+            const g = gesture;
+            if (!g || !g.moved) return;
+            if (g.offsets) {
+                const dx = (g.x - g.startX) / g.scale;
+                const dy = (g.y - g.startY) / g.scale;
+                const parent = g.parent;
+                const round = value => this.snapToGrid ? util.snapToGrid(value) : Math.round(value * 10) / 10;
+                for (const { component, x, y } of g.offsets) {
+                    component.x = round(x + dx);
+                    component.y = round(y + dy);
+                    this.updateComponentPosition(component, parent);
                 }
-            });
-            
-            // Clear temporary selection feedback
-            const allComponents = this.canvas.querySelectorAll('.editor-component');
-            allComponents.forEach(el => el.classList.remove('selecting'));
-            
-            const allListItems = this.componentList.querySelectorAll('.component-list-item');
-            allListItems.forEach(el => el.classList.remove('selecting'));
-            
-            console.log('Selected components:', selectedComps.length, selectedComps);
-            
-            // Select all components in the box
-            if (selectedComps.length > 0) {
-                console.log('Calling selectMultipleComponents with', selectedComps.length, 'components');
-                this.selectMultipleComponents(selectedComps);
-                
-                // Set flag to ignore the next canvas click event
-                // (which fires after mouseup if mouse hasn't moved much)
-                this.ignoreNextCanvasClick = true;
-                setTimeout(() => {
-                    this.ignoreNextCanvasClick = false;
-                }, 100);
+            } else if (g.box) {
+                const rect = area.getBoundingClientRect();
+                const left = Math.min(g.x, g.startX);
+                const top = Math.min(g.y, g.startY);
+                const right = Math.max(g.x, g.startX);
+                const bottom = Math.max(g.y, g.startY);
+                Object.assign(g.box.style, {
+                    left: `${left - rect.left + area.scrollLeft}px`,
+                    top: `${top - rect.top + area.scrollTop}px`,
+                    width: `${right - left}px`, height: `${bottom - top}px`
+                });
+                g.selection = [];
+                for (const item of g.candidates) {
+                    const hit = item.rect.left < right && item.rect.right > left &&
+                        item.rect.top < bottom && item.rect.bottom > top;
+                    item.element.classList.toggle('selecting', hit);
+                    if (hit) g.selection.push(item.component);
+                }
+            }
+        };
+        const finish = cancel => {
+            const g = gesture;
+            if (!g) return;
+            cancelAnimationFrame(frame);
+            frame = 0;
+            if (!cancel) draw();
+            gesture = null;
+            if (area.hasPointerCapture(g.id)) area.releasePointerCapture(g.id);
+            g.box?.remove();
+            for (const item of g.candidates || []) item.element.classList.remove('selecting');
+            if (cancel) {
+                for (const { component, x, y } of g.offsets || []) {
+                    Object.assign(component, { x, y });
+                    this.updateComponentPosition(component);
+                }
+            } else if (g.placement) {
+                if (!g.moved) this.placeComponent(g.placement, { clientX: g.x, clientY: g.y });
+            } else if (g.offsets) {
+                if (g.moved) this.saveState('Move component');
+            } else if (g.selection?.length) {
+                this.selectMultipleComponents(g.selection);
             } else {
-                console.log('No components selected, clearing selection');
                 this.selectComponent(null);
             }
-            
-            // Remove selection box
-            if (selectionBox && selectionBox.parentNode) {
-                selectionBox.parentNode.removeChild(selectionBox);
-            }
-            selectionBox = null;
-            
-            // Set flag to prevent immediate mousedown from interfering
-            justFinishedSelectionBox = true;
-            // Clear the flag after a short delay
-            setTimeout(() => {
-                justFinishedSelectionBox = false;
-            }, 50);
         };
-
-        this.canvas.addEventListener('touchstart', e => {
-            const component = this.findComponentElement(e.target);
-            if (!component) return;
-
-            e.preventDefault();
-
-            const componentId = component.getAttribute ? component.getAttribute('data-id') : null;
-            if (!componentId) return;
-
-            draggedComponent = this.getComponentById(componentId);
-
-            if (!draggedComponent) return;
-
-            // For touch, always single select (no multi-select on mobile)
-            this.selectComponent(draggedComponent);
-            this.isDraggingComponent = true;
-
-            // Get touch position relative to canvas accounting for scale
-            const touch = e.touches[0];
-            const rect = this.canvas.getBoundingClientRect();
-            startX = (touch.clientX - rect.left);
-            startY = (touch.clientY - rect.top);
-
-            // Store initial positions for selected components
-            const componentsToMove = this.selectedComponents.length > 0 
-                ? this.selectedComponents 
-                : [draggedComponent];
-            
-            componentOffsets = componentsToMove.map(comp => ({
-                component: comp,
-                offsetX: comp.x,
-                offsetY: comp.y
-            }));
-
-            document.addEventListener('touchmove', onTouchMove, { passive: false });
-            document.addEventListener('touchend', onTouchEnd, { passive: false });
-            document.addEventListener('touchcancel', onTouchEnd, { passive: false });
-        }, { passive: false });
-
-        document.body.addEventListener('touchmove', e => {
-            if (this.isDraggingComponent) {
-                e.preventDefault();
+        area.addEventListener('pointerdown', event => {
+            if (!event.isPrimary) {
+                finish(true);
+                return;
             }
-        }, { passive: false });
-
-        const onMouseMove = e => {
-            if (!draggedComponent || componentOffsets.length === 0) return;
-
-            e.preventDefault();
-
-            // Get current mouse position relative to canvas
-            const rect = this.canvas.getBoundingClientRect();
-            const currentX = (e.clientX - rect.left);
-            const currentY = (e.clientY - rect.top);
-            
-            // Calculate delta in logical canvas pixels
-            // Both start and current are in rendered pixels, divide by zoom to get logical pixels
-            const scaleX = rect.width / this.canvas.offsetWidth;
-            const scaleY = rect.height / this.canvas.offsetHeight;
-            const deltaX = (currentX - startX) / scaleX;
-            const deltaY = (currentY - startY) / scaleY;
-
-            // Move all selected components together
-            componentOffsets.forEach(({ component, offsetX, offsetY }) => {
-                let newX = offsetX + deltaX;
-                let newY = offsetY + deltaY;
-
-                if (this.snapToGrid) {
-                    newX = util.snapToGrid(newX);
-                    newY = util.snapToGrid(newY);
-                }
-                // Don't round during drag to keep smooth movement at high zoom
-
-                component.x = newX;
-                component.y = newY;
-
-                this.updateComponentPosition(component);
-            });
-        };
-
-        const onMouseUp = e => {
-            if (!draggedComponent) return;
-
-            // Round to 1 decimal place after drag is complete
-            if (!this.snapToGrid) {
-                componentOffsets.forEach(({ component }) => {
-                    component.x = Math.round(component.x * 10) / 10;
-                    component.y = Math.round(component.y * 10) / 10;
-                    this.updateComponentPosition(component);
+            if (event.button !== 0 || gesture) return;
+            const element = event.target.closest('.editor-component');
+            const component = element && this.getComponentById(element.dataset.id);
+            const placement = mobile.selectedComponentType;
+            if (placement && !this.canvas.contains(event.target)) return;
+            if (component && !placement && (event.ctrlKey || event.metaKey)) {
+                this.toggleComponentSelection(component);
+                return;
+            }
+            const g = {
+                id: event.pointerId, startX: event.clientX, startY: event.clientY,
+                x: event.clientX, y: event.clientY, placement, scale: this.zoomLevel
+            };
+            if (!placement && component) {
+                if (!this.selectedComponents.includes(component)) this.selectComponent(component);
+                g.parent = jsonUiLayout.getParentSize(this.canvas);
+                g.offsets = this.selectedComponents.map(component => ({
+                    component, x: component.x, y: component.y
+                }));
+            } else if (!placement && event.pointerType === 'mouse') {
+                g.box = document.createElement('div');
+                g.box.className = 'selection-box';
+                g.candidates = this.components.flatMap(component => {
+                    const element = this.elements.get(component.id);
+                    if (!element || element.style.display === 'none') return [];
+                    return [{ component, element, rect: element.getBoundingClientRect() }];
                 });
+                area.appendChild(g.box);
             }
-
-            // Save state after moving components
-            if (!this.isRestoringState) {
-                this.saveState('Move component');
-            }
-
-            draggedComponent = null;
-            componentOffsets = [];
-
-            document.removeEventListener('mousemove', onMouseMove);
-            document.removeEventListener('mouseup', onMouseUp);
+            gesture = g;
+            area.setPointerCapture(event.pointerId);
+        });
+        const track = event => {
+            const g = gesture;
+            if (!g || g.id !== event.pointerId) return;
+            g.x = event.clientX;
+            g.y = event.clientY;
+            g.moved ||= Math.hypot(g.x - g.startX, g.y - g.startY) >= (event.pointerType === 'touch' ? 4 : 1);
+            if (!frame && g.moved) frame = requestAnimationFrame(draw);
         };
-
-        const onTouchMove = e => {
-            if (!draggedComponent || componentOffsets.length === 0) return;
-
-            e.preventDefault();
-            e.stopPropagation();
-
-            const touch = e.touches[0];
-            
-            // Get current touch position relative to canvas
-            const rect = this.canvas.getBoundingClientRect();
-            const currentX = (touch.clientX - rect.left);
-            const currentY = (touch.clientY - rect.top);
-            
-            // Calculate delta in logical canvas pixels
-            const canvasLogicalWidth = this.canvas.offsetWidth;
-            const canvasRenderedWidth = rect.width;
-            const scaleX = canvasRenderedWidth / canvasLogicalWidth;
-            const scaleY = rect.height / this.canvas.offsetHeight;
-            
-            const deltaX = (currentX - startX) / scaleX;
-            const deltaY = (currentY - startY) / scaleY;
-
-            // Move all selected components together
-            componentOffsets.forEach(({ component, offsetX, offsetY }) => {
-                let newX = offsetX + deltaX;
-                let newY = offsetY + deltaY;
-
-                if (this.snapToGrid) {
-                    newX = util.snapToGrid(newX);
-                    newY = util.snapToGrid(newY);
-                }
-                // Don't round during drag to keep smooth movement at high zoom
-
-                component.x = newX;
-                component.y = newY;
-
-                this.updateComponentPosition(component);
+        area.addEventListener('pointermove', track);
+        area.addEventListener('pointerup', event => {
+            if (event.pointerId !== gesture?.id) return;
+            track(event);
+            finish(false);
+        });
+        for (const type of ['pointercancel', 'lostpointercapture']) {
+            area.addEventListener(type, event => {
+                if (event.pointerId === gesture?.id) finish(true);
             });
-        };
-
-        const onTouchEnd = e => {
-            if (!draggedComponent) return;
-
-            e.preventDefault();
-            e.stopPropagation();
-
-            // Round to 1 decimal place after drag is complete
-            if (!this.snapToGrid) {
-                componentOffsets.forEach(({ component }) => {
-                    component.x = Math.round(component.x * 10) / 10;
-                    component.y = Math.round(component.y * 10) / 10;
-                    this.updateComponentPosition(component);
-                });
-            }
-
-            this.isDraggingComponent = false;
-            draggedComponent = null;
-            componentOffsets = [];
-
-            document.removeEventListener('touchmove', onTouchMove);
-            document.removeEventListener('touchend', onTouchEnd);
-            document.removeEventListener('touchcancel', onTouchEnd);
-        };
-    },
-    findComponentElement: function (target) {
-        while (target && target !== this.canvas) {
-            if (target.classList && target.classList.contains('editor-component')) {
-                return target;
-            }
-            target = target.parentElement;
         }
-        return null;
     },
+
     getComponentById: function (id) {
         return this.components.find(c => c.id === id) || null;
     },
@@ -718,15 +297,6 @@ const editor = {
             component.properties.toggle_index = getNextToggleIndex(this.components);
             component.properties.is_active = existingTabs.length === 0;
 
-            if (existingTabs.length > 0) {
-                const lastTab = existingTabs[existingTabs.length - 1];
-                component.x = lastTab.x + lastTab.width + 4;
-                component.y = lastTab.y;
-            } else {
-                component.x = component.x || 0;
-                component.y = component.y || 0;
-            }
-
             return true;
         }
 
@@ -739,24 +309,18 @@ const editor = {
         return true;
     },
     refreshTabVisibility: function () {
-        const canvas = this.canvas.parentElement;
-        const tabs = this.getTabs();
-
-        if (canvas) {
-            canvas.classList.toggle('has-tabs', tabs.length > 0);
-        }
-
-        this.components.forEach(component => {
-            const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
-            if (!element) return;
-
+        const active = this.getActiveTab();
+        this.canvas.parentElement.classList.toggle('has-tabs', !!active);
+        for (const component of this.components) {
+            const element = this.elements.get(component.id);
+            if (!element) continue;
             if (component.type === 'tab') {
-                element.classList.toggle('active', !!component.properties.is_active);
-                return;
+                element.classList.toggle('active', component === active);
+            } else {
+                const parent = component.properties.tab_parent_id;
+                element.style.display = parent && active && parent !== active.id ? 'none' : '';
             }
-
-            element.style.display = this.isComponentVisibleInActiveTab(component) ? '' : 'none';
-        });
+        }
     },
     setActiveTab: function (tabId) {
         const tab = this.getComponentById(tabId);
@@ -768,10 +332,10 @@ const editor = {
             }
         });
 
-        this.getTabs().forEach(tabComponent => this.updateComponent(tabComponent));
+        for (const component of this.getTabs()) this.updateComponent(component);
         this.refreshTabVisibility();
         preview.updatePreview(this.getComponents());
-        propertiesPanel.showPropertiesFor(tab);
+
     },
     addComponent: function (component) {
         if (!component) return;
@@ -786,16 +350,33 @@ const editor = {
 
         this.components.push(component);
         this.renderComponent(component);
-        this.refreshTabVisibility();
-        preview.updatePreview(this.getComponents());
+        if (component.type === 'tab') this.refreshTabVisibility();
+        if (this.isComponentVisibleInActiveTab(component)) {
+            preview.previewContainer.appendChild(preview.createElement(component));
+        }
         this.updateComponentList();
         
         // Save state after adding component
-        if (!this.isRestoringState) {
-            this.saveState('Add component');
-        }
+        this.saveState('Add component');
     },
-    renderComponent: function (component) {
+    replaceComponents(components) {
+        this.elements.clear();
+        this.components = components;
+        this.lastClickedComponent = null;
+        const fragment = document.createDocumentFragment();
+        const size = jsonUiLayout.getParentSize(this.canvas);
+        components.forEach((component, i) => {
+            component.zIndex ??= (i + 1) * 10;
+            this.renderComponent(component, fragment, size);
+        });
+        this.canvas.replaceChildren(fragment);
+        this.selectComponent(null);
+        this.refreshTabVisibility();
+        this.updateComponentList();
+        preview.updatePreview(components);
+    },
+
+    renderComponent: function (component, target = this.canvas, parentSize) {
         const componentType = componentTypes[component.type];
         if (!componentType) return;
 
@@ -811,37 +392,32 @@ const editor = {
             component.zIndex = 0; element.style.zIndex = 0;
         }
 
-        this.canvas.appendChild(element);
-        jsonUiLayout.applyToElement(element, component, this.canvas);
-        if (component.type !== 'tab') {
-            element.style.display = this.isComponentVisibleInActiveTab(component) ? '' : 'none';
-        }
-
-        // Note: Component selection is now handled in setupComponentDragging
-        // Don't add click listener here as it interferes with multi-select
+        target.appendChild(element);
+        this.elements.set(component.id, element);
+        jsonUiLayout.applyToElement(element, component, this.canvas, parentSize);
     },
-    updateComponentPosition: function (component) {
-        const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
+    updateComponentPosition: function (component, parentSize) {
+        const element = this.elements.get(component.id);
         if (!element) return;
 
-        jsonUiLayout.applyToElement(element, component, this.canvas);
+        jsonUiLayout.applyToElement(element, component, this.canvas, parentSize);
 
         if (component.zIndex !== undefined) {
             element.style.zIndex = component.zIndex;
         }
 
-        preview.updateComponent(component);
+        preview.updatePosition(component, parentSize);
 
         if (this.selectedComponent && this.selectedComponent.id === component.id) {
             const xInput = document.querySelector('[data-property="x"]');
             const yInput = document.querySelector('[data-property="y"]');
 
-            if (xInput) xInput.value = component.x;
-            if (yInput) yInput.value = component.y;
+            if (xInput && xInput !== document.activeElement) xInput.value = component.x;
+            if (yInput && yInput !== document.activeElement) yInput.value = component.y;
         }
     },
     updateComponent: function (component) {
-        const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
+        const element = this.elements.get(component.id);
         if (!element) return;
 
         // Check if this component was selected
@@ -854,7 +430,7 @@ const editor = {
 
         // Restore selection if it was selected
         if (wasSelected || wasInMultiSelect) {
-            const newElement = this.canvas.querySelector(`[data-id="${component.id}"]`);
+            const newElement = this.elements.get(component.id);
             if (newElement) {
                 newElement.classList.add('selected');
                 if (wasSelected) {
@@ -866,15 +442,12 @@ const editor = {
             }
         }
 
-        this.refreshTabVisibility();
+        if (!this.isComponentVisibleInActiveTab(component)) this.elements.get(component.id).style.display = 'none';
         preview.updateComponent(component);
     },
-    refreshComponentLayouts: function () {
-        this.components.forEach(component => {
-            const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
-            if (element) jsonUiLayout.applyToElement(element, component, this.canvas);
-        });
-        preview.updatePreview(this.getComponents());
+    refreshComponentLayouts() {
+        const size = jsonUiLayout.getParentSize(this.canvas);
+        for (const component of this.components) this.updateComponentPosition(component, size);
     },
     toggleComponentSelection: function (component) {
         const index = this.selectedComponents.indexOf(component);
@@ -882,7 +455,7 @@ const editor = {
         if (index > -1) {
             // Remove from selection
             this.selectedComponents.splice(index, 1);
-            const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
+            const element = this.elements.get(component.id);
             if (element) {
                 element.classList.remove('selected');
             }
@@ -894,7 +467,7 @@ const editor = {
         } else {
             // Add to selection
             this.selectedComponents.push(component);
-            const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
+            const element = this.elements.get(component.id);
             if (element) {
                 element.classList.add('selected');
             }
@@ -910,6 +483,7 @@ const editor = {
             ? this.selectedComponents[this.selectedComponents.length - 1] 
             : null;
 
+        mobile.syncToolbar();
         // Show properties for multi-select
         if (this.selectedComponents.length > 1) {
             propertiesPanel.showMultiSelectProperties(this.selectedComponents);
@@ -945,6 +519,7 @@ const editor = {
             }
         });
 
+        mobile.syncToolbar();
         // Show properties
         if (components.length > 1) {
             propertiesPanel.showMultiSelectProperties(components);
@@ -959,7 +534,7 @@ const editor = {
         if (this.components.length === 0) return;
         
         // Select all components
-        this.selectMultipleComponents(this.components);
+        this.selectMultipleComponents(this.components.filter(c => this.isComponentVisibleInActiveTab(c)));
         
         console.log(`Selected all ${this.components.length} component(s)`);
     },
@@ -991,7 +566,10 @@ const editor = {
         // Clear multi-select array
         this.selectedComponents = [];
         this.selectedComponent = component;
-
+        mobile.syncToolbar();
+        if (component?.properties.tab_parent_id && !this.isComponentVisibleInActiveTab(component)) {
+            this.setActiveTab(component.properties.tab_parent_id);
+        }
         if (component) {
             if (component.type === 'tab') {
                 this.setActiveTab(component.id);
@@ -1000,81 +578,35 @@ const editor = {
             // Add to multi-select array
             this.selectedComponents.push(component);
 
-            const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
+            const element = this.elements.get(component.id);
             if (element) {
                 element.classList.add('selected');
-                element.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
 
             const listItem = this.componentList.querySelector(`[data-id="${component.id}"]`);
             if (listItem) {
                 listItem.classList.add('selected');
-                listItem.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
         }
 
         propertiesPanel.showPropertiesFor(component);
     },
-    removeComponent: function (component, skipStateSave = false) {
-        if (component.type === 'tab') {
-            const children = this.components.filter(c => c.properties?.tab_parent_id === component.id);
-            children.forEach(child => this.removeComponent(child, true));
-        }
-
-        const index = this.components.findIndex(c => c.id === component.id);
-        if (index !== -1) {
-            this.components.splice(index, 1);
-        }
-
-        const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
-        if (element) {
-            element.parentNode.removeChild(element);
-        }
-
-        if (this.selectedComponent && this.selectedComponent.id === component.id) {
-            this.selectComponent(null);
-        }
-
-        if (component.type === 'tab') {
-            const remainingTabs = this.getTabs();
-            if (remainingTabs.length && !remainingTabs.some(tab => tab.properties.is_active)) {
-                this.setActiveTab(remainingTabs[0].id);
-            }
-        }
-
-        this.refreshTabVisibility();
-        preview.updatePreview(this.components);
-        this.updateComponentList();
-        
-        // Save state after removing component (unless skipped for batch operations)
-        if (!this.isRestoringState && !skipStateSave) {
-            this.saveState('Remove component');
-        }
+    removeComponent(component) {
+        this.deleteComponents([component]);
     },
 
-    deleteComponents: function (componentsToDelete) {
-        if (!componentsToDelete || componentsToDelete.length === 0) return;
-
-        // Delete all components without saving state for each
-        [...componentsToDelete].forEach(component => {
-            this.removeComponent(component, true);  // Skip state save
-        });
-
-        this.selectedComponents = [];
-        this.selectedComponent = null;
-
-        // Save state once after all deletions
-        if (!this.isRestoringState) {
-            const count = componentsToDelete.length;
-            this.saveState(`Delete ${count} component${count > 1 ? 's' : ''}`);
-        }
+    deleteComponents(items) {
+        if (!items.length) return;
+        const ids = new Set(items.map(c => c.id));
+        const remaining = this.components.filter(c => !ids.has(c.id) && !ids.has(c.properties.tab_parent_id));
+        const tabs = remaining.filter(c => c.type === 'tab');
+        if (tabs.length && !tabs.some(tab => tab.properties.is_active)) tabs[0].properties.is_active = true;
+        this.replaceComponents(remaining);
+        this.saveState('Delete components');
     },
-    clearComponents: function () {
-        this.components = [];
-        this.canvas.innerHTML = '';
-        this.selectComponent(null);
-        preview.updatePreview([]);
-        this.updateComponentList();
+
+    clearComponents() {
+        this.replaceComponents([]);
     },
     getComponents: function () {
         return [...this.components].sort((a, b) => {
@@ -1124,8 +656,8 @@ const editor = {
                     <span class="component-info">${displayInfo}</span>
                 </div>
                 <div class="reorder-controls">
-                    <button class="move-up-btn" title="Move Up" ${index === 0 ? 'disabled' : ''}><i class="fas fa-arrow-up"></i></button>
-                    <button class="move-down-btn" title="Move Down" ${index === sortedComponents.length - 1 ? 'disabled' : ''}><i class="fas fa-arrow-down"></i></button>
+                    <button class="move-up-btn" title="Move Up" ${index === 0 ? 'disabled' : ''}>↑</button>
+                    <button class="move-down-btn" title="Move Down" ${index === sortedComponents.length - 1 ? 'disabled' : ''}>↓</button>
                 </div>
             `;
 
@@ -1147,6 +679,7 @@ const editor = {
                 else {
                     this.selectComponent(component);
                     this.lastClickedComponent = component;
+                    mobile.closeDrawer();
                 }
             });
 
@@ -1188,46 +721,26 @@ const editor = {
             return;
         }
 
-        sortedComponents.forEach((c, i) => {
-            c.zIndex = i * 10;
-        });
-
         const targetComponent = sortedComponents[targetIndex];
-        const tempZIndex = component.zIndex;
-        component.zIndex = targetComponent.zIndex;
-        targetComponent.zIndex = tempZIndex;
-
-        const componentElement = this.canvas.querySelector(`[data-id="${component.id}"]`);
-        const targetElement = this.canvas.querySelector(`[data-id="${targetComponent.id}"]`);
-
-        if (componentElement) componentElement.style.zIndex = component.zIndex;
-        if (targetElement) targetElement.style.zIndex = targetComponent.zIndex;
+        sortedComponents[currentIndex] = targetComponent;
+        sortedComponents[targetIndex] = component;
+        sortedComponents.forEach((item, i) => {
+            item.zIndex = (i + 1) * 10;
+            this.elements.get(item.id).style.zIndex = item.zIndex;
+        });
 
         this.updateComponentList();
         preview.updatePreview(this.getComponents());
-    },
-    fixComponentZIndices: function () {
-        this.components.forEach((c, index) => {
-            if (c.zIndex === undefined) {
-                c.zIndex = index * 10;
-            }
-        });
-
-        this.components.forEach(component => {
-            const element = this.canvas.querySelector(`[data-id="${component.id}"]`);
-            if (element) {
-                element.style.zIndex = component.zIndex;
-            }
-        });
+        this.saveState('Reorder components');
     },
     setupZoom: function () {
         const zoomControls = document.createElement('div');
         zoomControls.className = 'zoom-controls';
         zoomControls.innerHTML = `
-            <button id="editor-zoom-out" class="zoom-btn" title="Zoom Out"><i class="fas fa-search-minus"></i></button>
-            <span id="editor-zoom-level" class="zoom-level">100%</span>
-            <button id="editor-zoom-in" class="zoom-btn" title="Zoom In"><i class="fas fa-search-plus"></i></button>
-            <button id="editor-zoom-reset" class="zoom-btn" title="Reset Zoom"><i class="fas fa-sync-alt"></i></button>
+            <button id="editor-zoom-out" class="zoom-btn" title="Zoom Out">−</button>
+            <button id="editor-zoom-level" class="zoom-level" title="Fit layout">100%</button>
+            <button id="editor-zoom-in" class="zoom-btn" title="Zoom In">+</button>
+            <button id="editor-zoom-reset" class="zoom-btn" title="Reset Zoom">↺</button>
         `;
 
         const headerControls = document.querySelector('.editor-area .panel-header .editor-controls-container');
@@ -1240,7 +753,8 @@ const editor = {
         document.getElementById('editor-zoom-reset').addEventListener('click', () => this.setZoom(1));
     },
 
-    setZoom: function (level) {
+    setZoom: function (level, manual = true) {
+        this.manualZoom = manual;
         this.zoomLevel = level;
         this.applyZoom();
         this.updateZoomDisplay();
@@ -1251,15 +765,8 @@ const editor = {
         this.setZoom(newZoom);
     },
 
-    applyZoom: function () {
-        const chestPanel = this.editorCanvas.querySelector('.chest-panel');
-        if (chestPanel) {
-            chestPanel.style.transform = `scale(${this.zoomLevel})`;
-            chestPanel.style.transformOrigin = 'top center';
-
-            this.editorCanvas.style.padding = this.zoomLevel > 1 ?
-                `${20 * this.zoomLevel}px` : '20px';
-        }
+    applyZoom() {
+        util.zoomCanvas(this.editorCanvas, this.zoomLevel);
     },
 
     updateZoomDisplay: function () {
@@ -1326,76 +833,43 @@ const editor = {
     copyComponents: function () {
         if (this.selectedComponents.length === 0) return;
 
-        // Deep clone all selected components with all their properties
-        this.clipboard = this.selectedComponents.map(comp => ({
-            id: util.generateUniqueId(),  // Generate new ID for paste
-            type: comp.type,
-            x: comp.x,
-            y: comp.y,
-            width: comp.width,
-            height: comp.height,
-            anchor_from: comp.anchor_from,
-            anchor_to: comp.anchor_to,
-            zIndex: comp.zIndex,
-            properties: JSON.parse(JSON.stringify(comp.properties))  // Deep clone properties
-        }));
-
-        console.log(`Copied ${this.clipboard.length} component(s)`);
-        alert(`Copied ${this.clipboard.length} component(s)`);
+        const tabs = new Set(this.selectedComponents.filter(c => c.type === 'tab').map(c => c.id));
+        this.clipboard = structuredClone(this.getComponents().filter(c =>
+            this.selectedComponents.includes(c) || tabs.has(c.properties.tab_parent_id)));
     },
 
-    cutComponents: function () {
-        if (this.selectedComponents.length === 0) return;
-
-        // Copy first
+    cutComponents() {
+        if (!this.selectedComponents.length) return;
         this.copyComponents();
-
-        // Then delete as a batch
         this.deleteComponents(this.selectedComponents);
     },
 
-    pasteComponents: function () {
-        if (!this.clipboard || this.clipboard.length === 0) return;
-
-        // Clear current selection
-        this.selectComponent(null);
-
-        // Paste components with slight offset
-        const pastedComponents = [];
-        this.isRestoringState = true;
-        this.clipboard.forEach(comp => {
-            const newComponent = {
-                id: util.generateUniqueId(),  // New unique ID
-                type: comp.type,
-                x: comp.x + 10,  // Offset by 10px so it doesn't overlap exactly
-                y: comp.y + 10,
-                width: comp.width,
-                height: comp.height,
-                anchor_from: comp.anchor_from,
-                anchor_to: comp.anchor_to,
-                properties: JSON.parse(JSON.stringify(comp.properties))  // Deep clone properties
-            };
-
-            this.addComponent(jsonUiLayout.normalizeComponent(newComponent));
-            pastedComponents.push(newComponent);
-        });
-        this.isRestoringState = false;
-
-        // Select the newly pasted components
-        if (pastedComponents.length > 0) {
-            this.selectMultipleComponents(pastedComponents);
+    pasteComponents() {
+        if (!this.clipboard?.length) return;
+        const pasted = structuredClone(this.clipboard);
+        const ids = new Map(pasted.map(c => [c.id, util.generateUniqueId()]));
+        const active = this.getActiveTab();
+        let next = getNextToggleIndex(this.components);
+        let top = this.getComponents().at(-1)?.zIndex || 0;
+        for (const item of pasted) {
+            item.id = ids.get(item.id);
+            top += 10;
+            item.zIndex = top;
+            item.x += 10;
+            item.y += 10;
+            if (item.type === 'tab') {
+                item.properties.toggle_index = next++;
+                item.properties.is_active = !active && item === pasted.find(c => c.type === 'tab');
+            } else {
+                item.properties.tab_parent_id = ids.get(item.properties.tab_parent_id) || active?.id;
+            }
         }
-
-        console.log(`Pasted ${pastedComponents.length} component(s)`);
-        
-        // Save state after pasting
+        this.replaceComponents([...this.components, ...pasted]);
+        this.selectMultipleComponents(pasted.filter(c => this.isComponentVisibleInActiveTab(c)));
         this.saveState('Paste components');
     },
 
     saveState: function (action) {
-        // Don't save during restore operations
-        if (this.isRestoringState) return;
-
         // Create deep clone of current state
         const state = {
             action: action,
@@ -1403,6 +877,7 @@ const editor = {
             components: JSON.parse(JSON.stringify(this.components))
         };
 
+        state.settings = structuredClone(chestUiManager.getActiveUi()?.settings);
         // Remove any states after current index (for redo after undo)
         this.history = this.history.slice(0, this.historyIndex + 1);
 
@@ -1416,7 +891,7 @@ const editor = {
             this.historyIndex++;
         }
 
-        console.log(`State saved: ${action} (${this.historyIndex + 1}/${this.history.length})`);
+        mobile.syncToolbar();
     },
 
     undo: function () {
@@ -1441,28 +916,14 @@ const editor = {
         console.log(`Redo: ${this.history[this.historyIndex].action} (${this.historyIndex + 1}/${this.history.length})`);
     },
 
-    restoreState: function (state) {
-        this.isRestoringState = true;
-
-        // Clear current components
-        this.components = [];
-        this.canvas.innerHTML = '';
-
-        // Restore components from state
-        const restoredComponents = JSON.parse(JSON.stringify(state.components));
-        restoredComponents.forEach(comp => {
-            this.components.push(comp);
-            this.renderComponent(comp);
-        });
-
-        // Clear selection
-        this.selectComponent(null);
-
-        // Update views
-        preview.updatePreview(this.components);
-        this.updateComponentList();
-        this.fixComponentZIndices();
-
-        this.isRestoringState = false;
+    restoreState(state) {
+        const ui = chestUiManager.getActiveUi();
+        if (ui && state.settings) ui.settings = structuredClone(state.settings);
+        this.replaceComponents(structuredClone(state.components));
+        if (ui) {
+            util.applySettings(ui.settings);
+            chestUiManager.updateTitleDisplay(ui);
+        }
+        mobile.syncToolbar();
     }
 };

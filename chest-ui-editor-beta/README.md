@@ -6,7 +6,7 @@ A web-based editor for creating custom chest UIs for Minecraft Bedrock Edition. 
 
 ## Features
 
-- Drag-and-drop component placement on a 162×54 canvas (small chest)
+- Drag or tap to place components in a 162 px wide content area. The small chest grid uses 162 × 54 px.
 - Live editor and preview
 - Pre-built templates (vanilla grid, cooking pot, crafting, …)
 - **Multiple Chest UIs** in one project (different trigger/display titles per UI)
@@ -52,7 +52,7 @@ Binary toggle driven by item name (after 6-character prefix).
 - **In-game:** Name ending with `1` = on; anything else = off
 - **Tip:** Use an unobtainable item in this slot
 
-### 5. Uninteractable Slot (Pot)
+### 5. Display Slot (Pot)
 
 Slot with a custom background shape; items can show but interaction is limited compared to a normal slot.
 
@@ -117,7 +117,21 @@ Vanilla-style chest close control (`common.close_button`).
 4. **Import ZIP:** Restores a previously exported pack and project data; updates the browser save.
 5. **Export:** ZIP resource pack (UI JSON + textures + `chest_ui_data.json`) or **View as Code** for the generated JSON.
 6. **Settings:** Panel height/layer, title text/offset/color/scale, dialog background, close button visibility.
-7. **In-game:** Open a container whose title matches the configured display name. Use Script API to fill slots and rename items for progress/on-off/container-type behavior. Match inventory size to your layout (custom entity or vanilla container).
+7. **In-game:** Open a small or large chest whose name exactly matches the **trigger title**. The display title is the text players see. Use Script API to fill slots and rename items for progress/on-off/container-type behavior. Match inventory size to your layout (custom entity or vanilla container).
+
+## Touch controls
+
+Choose **Add**, pick a component, then tap the chest. You can place a component over an existing grid. Drag to move, or use **Layers** to select a covered component. **Properties** includes the delete button. Use **Project** for settings, new, load, reset and ZIP import.
+
+Pinch to zoom. Tap the zoom percentage to fit the chest again. Tap a slot in **Preview** to check its selected texture. Tabs switch pages and grids scroll in the preview. Inventory actions and item-name bindings still need testing in Bedrock.
+
+## Export and compatibility
+
+- **View as Code** shows each JSON file exactly as exported. The ZIP contains the resource pack folder and the editable project.
+- Use a unique trigger for each layout. The generator appends conditions for both chest sizes and leaves other titles on the vanilla screens.
+- The ZIP includes bundled component art and uploads. A manually entered texture path must exist in the game or another active resource pack.
+- Version 2 and earlier version 3 saves migrate on load. The editor swaps legacy mixed anchors once to keep the layout in place. `anchor_from` selects the parent point and `anchor_to` selects the component point.
+- Serve this directory over HTTP for ZIP export. Run `node --test` here for the geometry and pack-generation tests.
 
 ## Developer documentation
 

@@ -10,7 +10,7 @@ This guide describes the current component integration points in the editor. Use
 | `container_item_with_picture` | Container Item with Picture | Yes (auto) |
 | `progress_bar` | Progress Bar | Yes (auto) |
 | `on_off_item` | On/Off Item | Yes (auto) |
-| `pot` | Uninteractable Slot | Yes (auto) |
+| `pot` | Display Slot | Yes (auto) |
 | `container_type` | Container Type | Yes (auto) |
 | `dynamic_grid` | Dynamic Grid | No (grid export) |
 | `tab` | Tab | No |
@@ -40,25 +40,15 @@ your_component: {
         return `<div class="editor-component your-component"
                     data-id="${component.id}"
                     data-type="your_component"
-                    data-property1="${component.properties.property1}"
+                    data-property1="${util.escapeHtml(component.properties.property1)}"
                     style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
                 </div>`;
     },
     renderPreview: (component) => {
         return `<div class="preview-component your-component"
-                    data-property1="${component.properties.property1}"
+                    data-property1="${util.escapeHtml(component.properties.property1)}"
                     style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
                 </div>`;
-    },
-    generateJSON: (component) => {
-        return {
-            type: "your_component",
-            property1: component.properties.property1,
-            x: component.x,
-            y: component.y,
-            width: component.width,
-            height: component.height
-        };
     }
 }
 ```
@@ -236,60 +226,26 @@ Dropdown of existing collection indexes example:
 
 Generic numeric fields are saved as input values by the shared properties binding. If the exported JSON needs a number, convert with `Number(...)` or `parseFloat(...)` during render/export.
 
-## 7. Preview and JSON Generation
+## 7. Preview and JSON generation
 
-File: `scripts/preview.js`
-
-Add the component to `generateJSON()` when it needs a custom exported control structure:
+The browser preview uses `renderPreview()` in `scripts/components.js`. For Bedrock, add a case to `jsonUi.createControl()` in `scripts/json-ui.js`. The same function handles tab children and root controls. Its `instance()` helper supplies the name, anchors, offset and size.
 
 ```javascript
-else if (component.type === 'your_component') {
-    const controlName = `your_component_${controls.length}@${namespace}.your_component`;
-
-    controls.push({
-        [controlName]: {
-            "anchor_from": "top_left",
-            "anchor_to": "top_left",
-            "offset": [component.x + 1, component.y],
-            "size": [component.width, component.height],
-            "$property1": component.properties.property1
-        }
+case 'my_new_component':
+    return instance(`${namespace}.my_new_component`, {
+        collection_index: Number(p.collection_index),
+        $texture: getExportTexturePath(p.texture)
     });
-}
 ```
 
-If the component can use the default container item export path, no custom branch may be needed. For non-slot components, buttons, custom panels, or components with root definitions, add an explicit branch.
+## 8. Root component definitions
 
-## 8. Root Component Definitions
-
-File: `scripts/preview.js`
-
-If exported controls inherit from a custom element, add that root definition in `addComponentDefinitions()` only when the component is used:
+Add the matching definition to `jsonUi.addComponentDefinitions()` so all UIs can share it.
 
 ```javascript
-if (components.some(c => c.type === 'your_component')) {
-    json.your_component = {
-        "type": "panel",
-        "size": [32, 32],
-        "controls": [
-            {
-                "default": {
-                    "type": "image",
-                    "texture": "$texture"
-                }
-            }
-        ]
-    };
+if (types.has('my_new_component')) {
+    json.my_new_component = { type: 'image', texture: '$texture' };
 }
-```
-
-For inherited names, include the full key:
-
-```javascript
-json["drop_button@common.button"] = {
-    "$default_button_texture|default": "textures/ui/button_borderless_light",
-    "controls": []
-};
 ```
 
 ## 9. Texture Handling
@@ -299,43 +255,7 @@ Texture path formats:
 - Exported uploaded image: `textures/ui/custom/custom_name`
 - Vanilla or pack texture: `textures/ui/path_name`
 
-Use these patterns in `scripts/components.js` or component-specific helpers:
-
-```javascript
-function getTextureUrl(texturePath) {
-    if (!texturePath) return '';
-
-    if (texturePath.startsWith('user_uploaded:')) {
-        return imageManager.getImageUrl(texturePath);
-    }
-
-    if (texturePath.startsWith('textures/ui/')) {
-        const filename = texturePath.replace('textures/ui/', '');
-        return `https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/ui/${filename}.png`;
-    }
-
-    return texturePath;
-}
-
-function getExportTexturePath(texturePath) {
-    if (texturePath && texturePath.startsWith('user_uploaded:')) {
-        const imageName = texturePath.replace('user_uploaded:', '');
-        return `textures/ui/custom/${imageName}`;
-    }
-
-    return texturePath;
-}
-```
-
-If the component uses custom texture variable names, update `scripts/export.js` so export can find and package them:
-
-```javascript
-if (obj.$your_texture && typeof obj.$your_texture === 'string' && !obj.$your_texture.startsWith('$')) {
-    texturePaths.add(obj.$your_texture);
-}
-```
-
-If a vanilla default texture should stay referenced but not be included in the resource pack, add it to a skip list such as `defaultButtonTextures` and check it before adding the texture path.
+Use `imageManager.getImageUrl(path)` in the browser and `getExportTexturePath(path)` in generated controls. Register new editor-owned images in `imageManager.bundledUrl()`. The ZIP exporter recognizes texture fields ending in `texture` or `path_to_image`. It leaves vanilla and external pack references alone.
 
 For editor/preview CSS backgrounds and `border-image`, use pixelated scaling:
 
@@ -559,7 +479,7 @@ The title label is configured from Chest UI settings rather than a draggable com
 - `chestUiManager.normalizeSettings()`
 - `chestUiManager.updateTitleDisplay()`
 - the Settings modal in `index.html`
-- `preview.generateJSON()` / `preview.generateChestScreenJSON()` if exported
+- `jsonUi.createControl()` if exported
 
 Empty display titles are valid. Do not use `ui.newTitle || ui.title` for title display or export; it breaks intentionally empty strings. Use an explicit ownership check such as:
 
@@ -571,13 +491,13 @@ const displayTitle = Object.prototype.hasOwnProperty.call(ui, 'newTitle') ? ui.n
 
 Files: `scripts/project-format.js`, `scripts/app.js`, `scripts/export.js`, `scripts/components.js`
 
-### Versioned format (`formatVersion: 2`)
+### Versioned format (`formatVersion: 3`)
 
 All persisted project data uses `scripts/project-format.js`:
 
 | API | Purpose |
 |-----|---------|
-| `build()` / `buildFromEditor()` | Create v2 payload |
+| `build()` / `buildFromEditor()` | Create v3 payload |
 | `validate()` / `assertValid()` | Reject legacy/unversioned data |
 | `apply(data, { silent })` | Restore editor + `chestUiManager` + settings + `uploadedImages` |
 | `persistLocal(data)` | Write `minecraft_chest_ui_project` |
@@ -589,7 +509,7 @@ Payload fields: `formatVersion`, `formatLabel`, `exportedAt`, `components`, `uiP
 
 **Import ZIP / Export ZIP** - files and in-game resource pack; ZIP includes the same v2 `chest_ui_data.json`. After import, `persistLocal(buildFromEditor())` updates the browser save.
 
-Legacy saves with `version: "1.1.0"` and no `formatVersion: 2` are refused. Bump `FORMAT_VERSION` in `project-format.js` when breaking the schema.
+Legacy saves with `version: "1.1.0"` and no `formatVersion: 3` are refused. Bump `FORMAT_VERSION` in `project-format.js` when breaking the schema.
 
 ### Multi-Chest-UI (`chestUiManager`)
 
@@ -639,7 +559,7 @@ Settings modal save should call `projectFormat.persistLocal(projectFormat.buildF
 - Switching between multiple Chest UIs preserves inactive UI component properties and settings.
 - Empty strings remain empty when they are valid values.
 - Run `node --check` on changed JavaScript files.
-- Smoke-test `preview.generateJSON()` for the new component.
+- Smoke-test `jsonUi.generate()` for the new component.
 
 ## 16. Tab Component Reference
 
@@ -661,10 +581,10 @@ Tabs are **individual** components (one toggle + one page each), not a single bu
 - Render as `<motion.div class="editor-component button tab">`, not `<button>` (avoids `main.css` `button { border-radius }`)
 - Inline `onclick` / `ontouchend` call `setActiveTab`; use string concat for `classList` in `onmouseleave`, not `` `${this.classList...}` `` at render time
 
-### Export (`scripts/preview.js`)
+### Export (`scripts/json-ui.js`)
 
-- `createTabsLayout()` - tab bar + invisible `100%` page `panel`s with `#visible` → `source_control_name: toggleN`
-- Children with `tab_parent_id` export inside the matching page via `createNestedComponentControl()`
+- `jsonUi.tabControls()` - tab bar + invisible `100%` page `panel`s with `#visible` → `source_control_name: toggleN`
+- Children with `tab_parent_id` export inside the matching page via `jsonUi.createControl()`
 - Root definition `tab_toggle` uses `common_toggles.light_text_toggle` pattern with `$size` / `$padding` from tab dimensions
 - Do not bind page visibility to `tab_component_*` editor ids
 
@@ -689,16 +609,7 @@ Tab-specific components usually **do not** use `needsIndex` (no `collection_inde
 
 File: `scripts/mobile.js`, `styles/mobile.css`
 
-When changing editor interaction or properties:
-
-- Tap-to-place must account for canvas scale and zoom
-- Properties drawer should use `propertiesPanel.setInputValues()` and `setupEventListeners()` so tab/button texture fields work
-- `updateComponent` / `updateComponentPosition` should sync the properties panel
-- Preview tab switch: call `refreshPreviewView()` when relevant
-- Coarse pointers: minimum ~44px touch targets for small components where applicable
-- Canvas tap-to-place only when `e.target === e.currentTarget` (empty canvas)
-
-Mobile does not need duplicate Save/Load file flows; keep files on Import/Export ZIP only.
+Mobile drawers host the same panels as the desktop sidebar. Use the existing properties template and its listeners. Test tap placement on both empty space and an occupied grid, then try dragging at different zoom levels. Verify orientation changes, undo, and texture uploads.
 
 ## 18. Common Mistakes
 
@@ -715,6 +626,6 @@ Mobile does not need duplicate Save/Load file flows; keep files on Import/Export
 - Using `<button>` for tab/button editor chrome (round corners from global CSS).
 - Binding tab page `#visible` to long editor ids instead of `toggle1`, `toggle2`, …
 - Putting file download/upload on Save/Load (belongs on Import/Export ZIP only).
-- Saving projects without `formatVersion: 2` or expecting legacy `version: "1.1.0"` loads to work.
+- Saving projects without `formatVersion: 3` or expecting legacy `version: "1.1.0"` loads to work.
 
 Keeping these steps aligned with the existing component system helps new components integrate with drag/drop, properties, preview, JSON export, ZIP export, versioned browser save/load, and project re-import.

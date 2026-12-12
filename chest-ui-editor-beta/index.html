@@ -47,8 +47,10 @@
 <body>
     <div class="app-container">
         <div class="header">
-            <h1>Chest UI Editor (Bedrock Edition Only)</h1>
+            <h1>Chest UI Editor <span>Bedrock Edition</span></h1>
             <div class="actions">
+                <button id="project-menu" aria-haspopup="dialog">Project</button>
+                <div class="project-actions">
                 <button id="settings-button" class="action-button" title="Settings"><i class="fas fa-cog"></i><span
                         class="button-text">Settings</span></button>
                 <button id="reset-button" class="action-button" title="Reset Cache"><i class="fas fa-trash-alt"></i><span
@@ -59,32 +61,43 @@
                         class="fas fa-folder-open"></i><span class="button-text">Load</span></button>
                 <button id="import-zip" class="action-button" title="Import ZIP"><i class="fas fa-file-import"></i><span
                         class="button-text">Import ZIP</span></button>
+                </div>
                 <button id="save-project" class="action-button" title="Save Project"><i class="fas fa-save"></i><span
                         class="button-text">Save</span></button>
                 <div class="export-dropdown-container">
                     <button id="export-json" class="action-button" title="Export Options"><i
                         class="fas fa-file-export"></i><span class="button-text">Export</span><i class="fas fa-caret-down dropdown-icon"></i></button>
                     <div id="export-dropdown" class="export-dropdown-menu" style="display: none;">
-                        <div class="export-dropdown-item" data-action="zip">
+                        <button type="button" class="export-dropdown-item" data-action="zip">
                             <i class="fas fa-file-archive"></i>
                             <span>Export as ZIP</span>
-                        </div>
-                        <div class="export-dropdown-item" data-action="code">
+                        </button>
+                        <button type="button" class="export-dropdown-item" data-action="code">
                             <i class="fas fa-code"></i>
                             <span>View as Code</span>
-                        </div>
+                        </button>
                     </div>
                 </div>
             </div>
         </div>
 
         <div class="mobile-nav">
-            <button id="show-components" class="mobile-nav-button active"><i class="fas fa-th"></i> Components</button>
-            <button id="show-editor" class="mobile-nav-button"><i class="fas fa-edit"></i> Editor</button>
+            <button id="show-components" class="mobile-nav-button"><i class="fas fa-plus"></i> Add</button>
+            <button id="show-editor" class="mobile-nav-button active"><i class="fas fa-edit"></i> Editor</button>
             <button id="show-preview" class="mobile-nav-button"><i class="fas fa-eye"></i> Preview</button>
             <button id="show-templates" class="mobile-nav-button"><i class="fas fa-layer-group"></i> Templates</button>
         </div>
 
+        <div id="mobile-editor-toolbar">
+            <button id="mobile-chest-ui-button">Chest UIs</button>
+            <button id="mobile-list-button">Layers</button>
+            <button id="mobile-properties-button" disabled>Properties</button>
+            <button id="undo" title="Undo" aria-label="Undo">↶</button>
+            <button id="redo" title="Redo" aria-label="Redo">↷</button>
+        </div>
+        <div id="mobile-placement-instructions" role="status" hidden>
+            <span></span><button type="button" id="cancel-placement">Cancel</button>
+        </div>
         <div class="main-content">
             <div class="sidebar">
                 <div class="panel chest-ui-manager-panel">
@@ -98,10 +111,10 @@
                                 <input type="text" id="chest-ui-trigger-title" placeholder="Trigger title">
                                 <input type="text" id="chest-ui-new-title" placeholder="New title">
                             </div>
-                            <button id="add-chest-ui" class="small-action-button" title="Add chest UI"><i class="fas fa-plus"></i></button>
+                            <button id="add-chest-ui" class="small-action-button" title="Add chest UI">+</button>
                         </div>
                         <div id="chest-ui-list" class="chest-ui-list"></div>
-                        <p class="setting-help">Trigger title tests the condition, new title sets the display name.</p>
+                        <p class="setting-help">Match the chest name with the trigger. Players see the display title.</p>
                     </div>
                 </div>
 
@@ -126,11 +139,11 @@
                             </div>
                             <div class="component-item" data-type="on_off_item" draggable="true">
                                 <div class="component-icon on_off-item"></div>
-                                <span>on_off Item</span>
+                                <span>On / Off Item</span>
                             </div>
                             <div class="component-item" data-type="pot" draggable="true">
                                 <div class="component-icon pot"></div>
-                                <span>uninteractable slot</span>
+                                <span>Display Slot</span>
                             </div>
                             <div class="component-item" data-type="container_type" draggable="true">
                                 <div class="component-icon container-type"></div>
@@ -202,7 +215,7 @@
                                 </label>
                                 <label>
                                     <input type="checkbox" id="snap-to-grid">
-                                    Snap to Grid
+                                    Snap
                                 </label>
                             </div>
                             <button class="fold-button" title="Toggle panel">▼</button>
@@ -386,6 +399,15 @@
         </div>
     </div>
 
+    <dialog id="mobile-drawer" aria-labelledby="drawer-heading">
+        <div class="drawer-header">
+            <h2 id="drawer-heading"></h2>
+            <button id="delete-selection">Delete</button>
+            <button id="drawer-done" autofocus>Done</button>
+        </div>
+        <div id="drawer-body"></div>
+    </dialog>
+
     <!-- Context Menu -->
     <div id="context-menu" class="context-menu" style="display: none;">
         <div class="context-menu-item" id="context-copy">
@@ -462,7 +484,7 @@
                     <h3>Main Panel Configuration</h3>
                     <div class="setting-item">
                         <label for="main-panel-height">Main Panel Height (px):</label>
-                        <input type="number" id="main-panel-height" min="100" max="400" value="166" step="1">
+                        <input type="number" id="main-panel-height" min="105" max="400" value="166" step="1">
                         <span class="setting-help">Default: 166px (total chest panel height)</span>
                     </div>
                     <div class="setting-item">
@@ -569,8 +591,9 @@
             <div class="modal-body">
                 <div class="code-viewer-toolbar">
                     <div class="code-viewer-tabs">
-                        <button class="code-tab active" data-view="full">Full JSON</button>
-                        <button class="code-tab" data-view="custom">Custom Only</button>
+                        <button class="code-tab active" data-view="custom_chest_ui.json">custom_chest_ui.json</button>
+                        <button class="code-tab" data-view="chest_screen.json">chest_screen.json</button>
+                        <button class="code-tab" data-view="_ui_defs.json">_ui_defs.json</button>
                     </div>
                     <div class="code-viewer-actions">
                         <button id="copy-code-btn" class="action-button">
@@ -629,7 +652,7 @@
             </div>
             <div class="property">
                 <label>Selected:</label>
-                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/cell_image_selected">
+                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/recipe_book_touch_cell_selected">
             </div>
         </div>
     </template>
@@ -680,7 +703,7 @@
             </div>
             <div class="property">
                 <label>Selected:</label>
-                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/cell_image_selected">
+                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/recipe_book_touch_cell_selected">
             </div>
         </div>
     </template>
@@ -818,7 +841,7 @@
             </div>
             <div class="property">
                 <label>Selected:</label>
-                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/cell_image_selected">
+                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/recipe_book_touch_cell_selected">
             </div>
         </div>
     </template>
@@ -846,11 +869,11 @@
         <div class="property-group">
             <h4>Scroll Settings</h4>
             <div class="property">
-                <label>Scroll Size Width:</label>
+                <label>Scrollbar width</label>
                 <input type="number" data-property="scroll_size_width" value="8" min="0" max="50">
             </div>
             <div class="property">
-                <label>Scroll Track Size Width:</label>
+                <label>Handle width</label>
                 <input type="number" data-property="scrollbar_box_image_size_width" value="8" min="0" max="50">
             </div>
             <div class="property">
@@ -895,9 +918,9 @@
             </div>
         </div>
         <div class="property-group">
-            <h4>Preview Only</h4>
+            <h4>Grid dimensions</h4>
             <div class="property">
-                <label>Visual slots:</label>
+                <label>Slots in preview only</label>
                 <input type="number" data-property="preview_slots" min="0" max="500">
             </div>
             <div class="property">
@@ -909,7 +932,7 @@
                 <input type="number" data-property="slot_height" min="1">
             </div>
             <div class="property">
-                <label>Content height:</label>
+                <label>Minimum content height</label>
                 <input type="number" data-property="content_height" min="1">
             </div>
         </div>
@@ -925,12 +948,12 @@
             </div>
             <div class="property">
                 <label>Selected:</label>
-                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/cell_image_selected">
+                <input type="text" data-property="slot_selected_texture" class="texture-input" value="textures/ui/recipe_book_touch_cell_selected">
             </div>
         </div>
     </template>
 
-        <template id="tab-properties">
+    <template id="tab-properties">
         <div class="property-group">
             <h4>Position</h4>
             <div class="property">
@@ -1033,6 +1056,33 @@
                     <div class="color-option" data-color="[0.0,0.0,1.0]" style="background-color: #0000FF;"></div>
                     <div class="color-option" data-color="[1.0,1.0,0.0]" style="background-color: #FFFF00;"></div>
                 </div>
+            </div>
+        </div>
+        <div class="property-group">
+            <h4>Embedded Image</h4>
+            <div class="property">
+                <label>Show Image:</label>
+                <input type="checkbox" data-property="show_image">
+            </div>
+            <div class="property">
+                <label>Texture:</label>
+                <input type="text" data-property="image_texture" class="texture-input" value="textures/ui/dark_plus">
+            </div>
+            <div class="property">
+                <label>Width:</label>
+                <input type="number" data-property="image_width" min="1" value="8">
+            </div>
+            <div class="property">
+                <label>Height:</label>
+                <input type="number" data-property="image_height" min="1" value="8">
+            </div>
+            <div class="property">
+                <label>Offset X:</label>
+                <input type="number" data-property="image_offset_x" value="0">
+            </div>
+            <div class="property">
+                <label>Offset Y:</label>
+                <input type="number" data-property="image_offset_y" value="0">
             </div>
         </div>
     </template>
@@ -1309,7 +1359,7 @@
             <h4>Textures</h4>
             <div class="property">
                 <label>Default Texture:</label>
-                <input type="text" data-property="default_texture" class="texture-input" value="textures/ui/close_button">
+                <input type="text" data-property="default_texture" class="texture-input" value="textures/ui/close_button_default">
             </div>
             <div class="property">
                 <label>Hover Texture:</label>
@@ -1330,6 +1380,7 @@
     <script src="scripts/components.js"></script>
     <script src="scripts/properties.js"></script>
     <script src="scripts/templates.js"></script>
+    <script src="scripts/json-ui.js"></script>
     <script src="scripts/preview.js"></script>
     <script src="scripts/editor.js"></script>
     <script src="scripts/mobile.js"></script>

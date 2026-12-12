@@ -1,7 +1,7 @@
 /**
  * Chest UI Editor project format (browser save/load and ZIP chest_ui_data.json).
  * Bump FORMAT_VERSION when making breaking changes.
- * Only projects with matching formatVersion can be saved or loaded.
+ * Imports support v2 and v3. Saves always use FORMAT_VERSION.
  */
 const projectFormat = {
     FORMAT_VERSION: 3,
@@ -11,6 +11,7 @@ const projectFormat = {
         const payload = {
             formatVersion: this.FORMAT_VERSION,
             formatLabel: this.FORMAT_LABEL,
+            anchorConvention: 'bedrock',
             exportedAt: Date.now(),
             components: components || [],
             uiProject: uiProject
@@ -28,10 +29,6 @@ const projectFormat = {
     },
 
     buildFromEditor: function () {
-        if (typeof chestUiManager !== 'undefined') {
-            chestUiManager.captureActive();
-        }
-
         const cleanComponents = editor.getComponents().map(component => ({
             id: component.id,
             type: component.type,
@@ -84,6 +81,16 @@ const projectFormat = {
             };
         }
 
+        const validateSettings = settings => {
+            if (settings == null) return true;
+            if (typeof settings !== 'object' || Array.isArray(settings)) return false;
+            if (settings.dialogBackground != null && !imageManager.isTexturePath(settings.dialogBackground)) return false;
+            for (const key of ['mainPanelHeight', 'mainPanelLayer', 'titleOffsetX', 'titleOffsetY', 'titleFontScaleFactor']) {
+                if (settings[key] != null && !Number.isFinite(Number(settings[key]))) return false;
+            }
+            return true;
+        };
+        if (!validateSettings(data.settings)) return { ok: false, message: 'Invalid chest UI settings.' };
         const validateComponents = (components, location) => {
             if (!Array.isArray(components)) {
                 return `${location} must be an array.`;
@@ -99,15 +106,15 @@ const projectFormat = {
                     return `${path} must be an object.`;
                 }
                 if (typeof component.type !== 'string' ||
-                    (typeof componentTypes !== 'undefined' && !componentTypes[component.type])) {
+                    (typeof componentTypes !== 'undefined' && !Object.hasOwn(componentTypes, component.type))) {
                     return `${path} has an unsupported component type.`;
                 }
                 if (component.id != null) {
                     if (!/^[A-Za-z0-9_-]{1,100}$/.test(String(component.id))) {
                         return `${path}.id contains unsupported characters.`;
                     }
-                    if (ids.has(component.id)) return `${path}.id is duplicated.`;
-                    ids.add(component.id);
+                    if (ids.has(String(component.id))) return `${path}.id is duplicated.`;
+                    ids.add(String(component.id));
                 }
                 for (const field of ['x', 'y', 'width', 'height']) {
                     const value = Number(component[field]);
@@ -124,15 +131,36 @@ const projectFormat = {
                     return `${path}.properties must be an object.`;
                 }
                 for (const [key, value] of Object.entries(component.properties || {})) {
-                    if ((key.includes('texture') || key === 'picture') && typeof value === 'string' &&
-                        !/^[A-Za-z0-9_./:-]*$/.test(value)) {
+                    if (!/^[a-zA-Z0-9_-]+$/.test(key)) return `${path} has an invalid property name.`;
+                    if ((key.endsWith('texture') || key === 'picture') && !imageManager.isTexturePath(value)) {
                         return `${path}.properties.${key} is not a safe texture path.`;
+                    }
+                    const defaults = typeof componentTypes === 'undefined' ? {} : componentTypes[component.type].defaultProps;
+                    if ((typeof defaults[key] === 'number' || key === 'container_type') &&
+                        (!['number', 'string'].includes(typeof value) || !Number.isFinite(Number(value)))) {
+                        return `${path}.properties.${key} must be numeric.`;
+                    }
+                    if (typeof defaults[key] === 'boolean' && typeof value !== 'boolean') {
+                        return `${path}.properties.${key} must be a boolean.`;
+                    }
+                    if (['label_text', 'text'].includes(key) && typeof value !== 'string') {
+                        return `${path}.properties.${key} must be text.`;
+                    }
+                    if (['collection_index', 'target_collection_index', 'toggle_index'].includes(key) &&
+                        (!Number.isSafeInteger(Number(value)) || Number(value) < 0)) {
+                        return `${path}.properties.${key} must be a non-negative integer.`;
                     }
                 }
             }
             return null;
         };
 
+        for (const [name, image] of Object.entries(data.uploadedImages || {})) {
+            if (!/^user_uploaded:[a-zA-Z0-9_-]+$/.test(name) || typeof image?.data !== 'string' ||
+                !/^data:image\/[\w.+-]+;base64,[a-zA-Z0-9+/]+=*$/.test(image.data)) {
+                return { ok: false, message: 'Invalid uploaded image in project.' };
+            }
+        }
         let componentError = validateComponents(data.components, 'components');
         if (componentError) return { ok: false, message: `Invalid project file: ${componentError}` };
 
@@ -141,7 +169,16 @@ const projectFormat = {
             if (!Array.isArray(uis) || uis.length > 100) {
                 return { ok: false, message: 'Invalid project file: uiProject.uis must contain at most 100 UIs.' };
             }
+            const ids = new Set();
             for (let index = 0; index < uis.length; index++) {
+                const ui = uis[index];
+                if (ui?.id != null) {
+                    if (ids.has(ui.id)) return { ok: false, message: 'Duplicate chest UI identifier.' };
+                    ids.add(ui.id);
+                }
+                if (!validateSettings(ui?.settings)) {
+                    return { ok: false, message: 'Invalid settings for chest UI ' + (index + 1) + '.' };
+                }
                 componentError = validateComponents(uis[index]?.components, `uiProject.uis[${index}].components`);
                 if (componentError) return { ok: false, message: `Invalid project file: ${componentError}` };
             }
@@ -170,79 +207,48 @@ const projectFormat = {
 
         data = this.migrate(data);
 
-        if (data.uploadedImages && typeof imageManager !== 'undefined') {
-            imageManager.uploadedImages = data.uploadedImages;
+        imageManager.uploadedImages = data.uploadedImages || {};
+        const project = data.uiProject || (Array.isArray(data.uis) ? data : null);
+        if (project?.uis?.length) {
+            chestUiManager.load(project);
+        } else {
+            const ui = chestUiManager.createDefaultUi(data.components);
+            ui.settings = chestUiManager.normalizeSettings(data.settings);
+            chestUiManager.load({ uis: [ui] });
         }
-
-        if (data.settings) {
-            util.saveToLocalStorage('chest_ui_settings', data.settings);
-            util.applySettings(data.settings);
-        }
-
-        const legacyComponents = Array.isArray(data.components) ? data.components : [];
-        editor.clearComponents();
-
-        legacyComponents.forEach(comp => {
-            const component = createComponent(
-                comp.type,
-                comp.x,
-                comp.y,
-                comp.width,
-                comp.height,
-                comp.properties,
-                comp
-            );
-
-            if (comp.id) {
-                component.id = comp.id;
-            }
-
-            if (comp.zIndex !== undefined) {
-                component.zIndex = comp.zIndex;
-            }
-
-            editor.addComponent(component);
-        });
-
-        editor.fixComponentZIndices();
-
-        const uiProject = data.uiProject || (Array.isArray(data.uis) ? data : null);
-        if (uiProject && typeof chestUiManager !== 'undefined') {
-            chestUiManager.load(uiProject, legacyComponents);
-        } else if (typeof chestUiManager !== 'undefined') {
-            chestUiManager.resetFromCurrent();
-        }
-
-        const activeUi = typeof chestUiManager !== 'undefined' ? chestUiManager.getActiveUi() : null;
-        if (activeUi?.settings) {
-            util.applySettings(activeUi.settings);
-            chestUiManager.updateTitleDisplay(activeUi);
-        }
-
         return true;
     },
 
     migrate: function (data) {
-        const migrated = JSON.parse(JSON.stringify(data));
-        if (migrated.formatVersion !== 2) return migrated;
-
-        const migrateComponents = components => {
-            (components || []).forEach(component => {
-                component.anchor_from = component.anchor_from || 'top_left';
-                component.anchor_to = component.anchor_to || 'top_left';
-                // v2 coordinates used the full chest panel. Export also added
-                // one pixel. The v3 content panel is centered 8 px from the
-                // root, so: oldX + 1 - 8 = oldX - 7.
-                component.x = (Number(component.x) || 0) - 7;
-                component.y = Number(component.y) || 0;
-            });
+        // Never stringify and reparse large image buffers to migrate layout data.
+        const { uploadedImages, ...layout } = data;
+        const migrated = JSON.parse(JSON.stringify(layout));
+        if (uploadedImages) migrated.uploadedImages = { ...uploadedImages };
+        const legacy = migrated.formatVersion === 2;
+        const normalize = components => {
+            for (const component of components) {
+                if (legacy) component.x = Number(component.x) - 7;
+                // Earlier v3 projects interpreted "from" as the child anchor.
+                // Swap once so unequal anchors keep their on-canvas position.
+                if (!legacy && migrated.anchorConvention !== 'bedrock') {
+                    [component.anchor_from, component.anchor_to] = [component.anchor_to, component.anchor_from];
+                }
+                jsonUiLayout.normalizeComponent(component);
+                const props = component.properties || {};
+                if (props.slot_selected_texture === 'textures/ui/cell_image_selected') {
+                    props.slot_selected_texture = defaultSlotTextures.selected;
+                }
+                if (props.slot_highlight_texture === 'textures/ui/slot_highlight') {
+                    props.slot_highlight_texture = defaultSlotTextures.highlight;
+                }
+            }
         };
-
-        migrateComponents(migrated.components);
-        (migrated.uiProject?.uis || migrated.uis || []).forEach(ui => migrateComponents(ui.components));
+        normalize(migrated.components);
+        for (const ui of migrated.uiProject?.uis || migrated.uis || []) normalize(ui.components);
+        if (legacy) migrated.migratedFrom = 2;
+        migrated.anchorConvention = 'bedrock';
         migrated.formatVersion = this.FORMAT_VERSION;
         migrated.formatLabel = this.FORMAT_LABEL;
-        migrated.migratedFrom = 2;
         return migrated;
     },
 

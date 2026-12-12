@@ -1,19 +1,11 @@
 function getButtonTextureUrl(texturePath) {
     if (!texturePath) return '';
 
-    if (texturePath.startsWith('user_uploaded:')) {
-        return imageManager.getImageUrl(texturePath);
-    }
-
-    if (texturePath.startsWith('textures/ui/')) {
-        const filename = texturePath.replace('textures/ui/', '');
-        return `https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/ui/${filename}.png`;
-    }
-
-    return texturePath;
+    return imageManager.getImageUrl(texturePath);
 }
 
 function getExportTexturePath(texturePath) {
+    if (texturePath === 'textures/ui/cell_image_selected') return defaultSlotTextures.selected;
     if (texturePath === 'textures/ui/slot_highlight') {
         return defaultSlotTextures.highlight;
     }
@@ -28,7 +20,7 @@ function getExportTexturePath(texturePath) {
 
 const defaultSlotTextures = {
     background: 'textures/ui/cell_image',
-    selected: 'textures/ui/cell_image_selected',
+    selected: 'textures/ui/recipe_book_touch_cell_selected',
     highlight: 'textures/ui/highlight_slot'
 };
 
@@ -51,15 +43,6 @@ function getTabTextureUrls(component) {
         selectedUrl: getButtonTextureUrl(properties.hover_texture || defaultTabTextures.hover_texture),
         hoverUrl: getButtonTextureUrl(properties.pressed_texture || defaultTabTextures.pressed_texture)
     };
-}
-
-function getTabMouseHandlers(defaultUrl, selectedUrl, hoverUrl) {
-    return [
-        `onmouseenter="this.style.borderImageSource='url(' + (this.classList.contains('active') ? '${selectedUrl}' : '${hoverUrl}') + ')'"`,
-        `onmouseleave="this.style.borderImageSource='url(' + (this.classList.contains('active') ? '${selectedUrl}' : '${defaultUrl}') + ')'"`,
-        `onmousedown="this.style.borderImageSource='url(' + (this.classList.contains('active') ? '${selectedUrl}' : '${hoverUrl}') + ')'"`,
-        `onmouseup="this.style.borderImageSource='url(' + (this.classList.contains('active') ? '${selectedUrl}' : '${defaultUrl}') + ')'"`
-    ].join(' ');
 }
 
 const pixelatedTextureRendering = 'image-rendering:pixelated;image-rendering:-moz-crisp-edges;image-rendering:crisp-edges';
@@ -94,12 +77,18 @@ function getButtonBorderStyles(defaultUrl, hoverUrl, pressedUrl) {
         `--button-default-texture:url('${defaultUrl}')`,
         `--button-hover-texture:url('${hoverUrl}')`,
         `--button-pressed-texture:url('${pressedUrl}')`,
-        `border-image-source:url('${defaultUrl}')`,
+        'border-image-source:var(--button-default-texture)',
         `border-image-slice:${borderSlice} fill`,
         `border-image-width:${borderWidth}px`,
         `border-image-repeat:stretch`,
         `background-image:none`
     ].join(';'));
+}
+
+function getCloseButtonStyles(properties) {
+    return withPixelatedRendering(['default', 'hover', 'pressed'].map(state =>
+        `--close-${state}:url('${getButtonTextureUrl(properties[state + '_texture'])}')`
+    ).join(';'));
 }
 
 function getButtonContentHtml(component) {
@@ -122,6 +111,40 @@ function getButtonContentHtml(component) {
     }
 
     return controls.join('');
+}
+
+function renderGrid(component, editing) {
+    const p = component.properties;
+    const width = Math.max(1, Number(p.slot_width) || 18);
+    const height = Math.max(1, Number(p.slot_height) || 18);
+    const slots = Math.max(0, Math.min(500, Number(p.preview_slots) || 0));
+    const bar = Math.max(0, Number(p.scroll_size_width ?? 8));
+    const columns = Math.max(1, Math.floor((component.width - bar) / width));
+    const contentHeight = Math.max(component.height, Math.ceil(slots / columns) * height, Number(p.content_height) || 0);
+    const styles = [
+        `width:${component.width}px`, `height:${component.height}px`,
+        `--slot-width:${width}px`, `--slot-height:${height}px`,
+        `--grid-columns:${columns}`, `--scroll-size:${bar}px`,
+        `--grid-content-height:${contentHeight}px`,
+        `--thumb-size:${100 * component.height / contentHeight}%`
+    ];
+    // One inherited texture URL per grid, even for hundreds of slots.
+    const custom = p.slot_background_texture && p.slot_background_texture !== defaultSlotTextures.background;
+    if (custom) styles.push(`--slot-image:url('${imageManager.getImageUrl(p.slot_background_texture)}')`);
+    if (p.show_background && p.scroll_background_image_texture) {
+        styles.push(`--grid-background:url('${imageManager.getImageUrl(p.scroll_background_image_texture)}')`);
+    }
+    if (bar) {
+        styles.push(`--rail:url('${imageManager.getImageUrl(p.scroll_indent_image_texture)}')`);
+        styles.push(`--handle:url('${imageManager.getImageUrl(p.scrollbar_box_image_texture)}')`);
+    }
+    return `<div class="${editing ? 'editor' : 'preview'}-component dynamic-grid${custom ? ' custom-slots' : ''}"
+        data-id="${component.id}" data-type="dynamic_grid" style="${styles.join(';')}">
+        <div class="dynamic-grid-content">
+            <div class="grid-slots">${'<span class="dynamic-grid-slot"></span>'.repeat(slots)}</div>
+        </div>
+        ${bar ? '<div class="fake-scrollbar"><div class="fake-scrollbar-thumb"></div></div>' : ''}
+    </div>`;
 }
 
 const componentTypes = {
@@ -156,13 +179,8 @@ const componentTypes = {
             return `<div class="editor-component button tab${isActive ? ' active' : ''}"
                         data-id="${component.id}"
                         data-type="tab"
-                        data-default-texture="${component.properties.default_texture}"
-                        data-hover-texture="${component.properties.hover_texture}"
-                        data-pressed-texture="${component.properties.pressed_texture}"
-                        ${getTabMouseHandlers(defaultUrl, selectedUrl, hoverUrl)}
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getButtonBorderStyles(displayUrl, selectedUrl, hoverUrl)}"
-                        ontouchend="event.stopPropagation(); editor.setActiveTab('${component.id}');"
-                        onclick="event.stopPropagation(); editor.setActiveTab('${component.id}');">
+                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getButtonBorderStyles(displayUrl, isActive ? selectedUrl : hoverUrl, selectedUrl)}"
+                       >
                         ${getButtonContentHtml(component)}
                     </div>`;
         },
@@ -172,39 +190,9 @@ const componentTypes = {
             const displayUrl = isActive ? selectedUrl : defaultUrl;
 
             return `<div class="preview-component button tab${isActive ? ' active' : ''}"
-                        data-default-texture="${component.properties.default_texture}"
-                        data-hover-texture="${component.properties.hover_texture}"
-                        data-pressed-texture="${component.properties.pressed_texture}"
-                        ${getTabMouseHandlers(defaultUrl, selectedUrl, hoverUrl)}
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getButtonBorderStyles(displayUrl, selectedUrl, hoverUrl)}">
+                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getButtonBorderStyles(displayUrl, isActive ? selectedUrl : hoverUrl, selectedUrl)}">
                         ${getButtonContentHtml(component)}
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "tab",
-                toggle_index: component.properties.toggle_index,
-                toggle_group_name: component.properties.toggle_group_name,
-                default_texture: component.properties.default_texture,
-                hover_texture: component.properties.hover_texture,
-                pressed_texture: component.properties.pressed_texture,
-                show_label: component.properties.show_label,
-                label_text: component.properties.label_text,
-                label_color: component.properties.label_color,
-                label_font_scale_factor: component.properties.label_font_scale_factor,
-                label_offset_x: component.properties.label_offset_x,
-                label_offset_y: component.properties.label_offset_y,
-                show_image: component.properties.show_image,
-                image_texture: component.properties.image_texture,
-                image_width: component.properties.image_width,
-                image_height: component.properties.image_height,
-                image_offset_x: component.properties.image_offset_x,
-                image_offset_y: component.properties.image_offset_y,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -220,31 +208,18 @@ const componentTypes = {
         },
         template: '#container-item-properties',
         render: (component) => {
-            return `<div class="editor-component container-item" 
-                        data-id="${component.id}" 
-                        data-type="container_item" 
+            return `<div class="editor-component container-item"
+                        data-id="${component.id}"
+                        data-type="container_item"
                         data-collection-index="${component.properties.collection_index}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
                     </div>`;
         },
         renderPreview: (component) => {
-            return `<div class="preview-component container-item" 
+            return `<div class="preview-component container-item"
                         data-collection-index="${component.properties.collection_index}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "container_item",
-                collection_index: component.properties.collection_index,
-                slot_background_texture: component.properties.slot_background_texture,
-                slot_selected_texture: component.properties.slot_selected_texture,
-                slot_highlight_texture: component.properties.slot_highlight_texture,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -261,44 +236,30 @@ const componentTypes = {
         },
         template: '#container-item-with-picture-properties',
         render: (component) => {
-            const isUploaded = imageManager.isUploadedImage(component.properties.picture);
-            const bgImage = isUploaded ?
+            const hasTexture = !!component.properties.picture;
+            const bgImage = hasTexture ?
                 withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.picture)}');background-size:contain;background-repeat:no-repeat;background-position:center`) : '';
 
-            return `<div class="editor-component container-item-with-picture ${isUploaded ? 'custom-picture' : ''}" 
-                        data-id="${component.id}" 
-                        data-type="container_item_with_picture" 
+            return `<div class="editor-component container-item-with-picture ${hasTexture ? 'custom-picture' : ''}"
+                        data-id="${component.id}"
+                        data-type="container_item_with_picture"
                         data-collection-index="${component.properties.collection_index}"
                         data-picture="${component.properties.picture}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
-                        ${isUploaded ? '<div class="custom-picture-content" style="' + bgImage + '"></div>' : ''}
+                        ${hasTexture ? '<div class="custom-picture-content" style="' + bgImage + '"></div>' : ''}
                     </div>`;
         },
         renderPreview: (component) => {
-            const isUploaded = imageManager.isUploadedImage(component.properties.picture);
-            const bgImage = isUploaded ?
+            const hasTexture = !!component.properties.picture;
+            const bgImage = hasTexture ?
                 withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.picture)}');background-size:contain;background-repeat:no-repeat;background-position:center`) : '';
 
-                    return `<div class="preview-component container-item-with-picture ${isUploaded ? 'custom-picture' : ''}" 
+                    return `<div class="preview-component container-item-with-picture ${hasTexture ? 'custom-picture' : ''}"
                         data-collection-index="${component.properties.collection_index}"
                         data-picture="${component.properties.picture}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
-                        ${isUploaded ? '<div class="custom-picture-content" style="' + bgImage + '"></div>' : ''}
+                        ${hasTexture ? '<div class="custom-picture-content" style="' + bgImage + '"></div>' : ''}
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "container_item_with_picture",
-                collection_index: component.properties.collection_index,
-                picture: component.properties.picture,
-                slot_background_texture: component.properties.slot_background_texture,
-                slot_selected_texture: component.properties.slot_selected_texture,
-                slot_highlight_texture: component.properties.slot_highlight_texture,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -312,31 +273,20 @@ const componentTypes = {
         },
         template: '#progress-bar-properties',
         render: (component) => {
-            return `<div class="editor-component progress-bar" 
-                        data-id="${component.id}" 
-                        data-type="progress_bar" 
+            return `<div class="editor-component progress-bar"
+                        data-id="${component.id}"
+                        data-type="progress_bar"
                         data-collection-index="${component.properties.collection_index}"
                         data-value="${component.properties.value}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
                     </div>`;
         },
         renderPreview: (component) => {
-            return `<div class="preview-component progress-bar" 
+            return `<div class="preview-component progress-bar"
                         data-collection-index="${component.properties.collection_index}"
                         data-value="${component.properties.value}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "progress_bar",
-                collection_index: component.properties.collection_index,
-                value: component.properties.value,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -351,9 +301,9 @@ const componentTypes = {
         template: '#on_off-item-properties',
         render: (component) => {
             const activeClass = component.properties.active ? ' active' : '';
-            return `<div class="editor-component on_off-item${activeClass}" 
-                        data-id="${component.id}" 
-                        data-type="on_off_item" 
+            return `<div class="editor-component on_off-item${activeClass}"
+                        data-id="${component.id}"
+                        data-type="on_off_item"
                         data-collection-index="${component.properties.collection_index}"
                         data-active="${component.properties.active}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
@@ -361,27 +311,16 @@ const componentTypes = {
         },
         renderPreview: (component) => {
             const activeClass = component.properties.active ? ' active' : '';
-            return `<div class="preview-component on_off-item${activeClass}" 
+            return `<div class="preview-component on_off-item${activeClass}"
                         data-collection-index="${component.properties.collection_index}"
                         data-active="${component.properties.active}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "on_off_item",
-                collection_index: component.properties.collection_index,
-                active: component.properties.active,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
     pot: {
-        name: 'uninteractable slot',
+        name: 'Display Slot',
         defaultWidth: 26,
         defaultHeight: 30,
         defaultProps: {
@@ -390,40 +329,30 @@ const componentTypes = {
         },
         template: '#pot-properties',
         render: (component) => {
-            const isUploaded = imageManager.isUploadedImage(component.properties.texture);
-            const bgImage = isUploaded ?
+            const hasTexture = !!component.properties.texture;
+            const bgImage = hasTexture ?
                 withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.texture)}');background-size:contain;background-repeat:no-repeat;background-position:center`) : '';
 
-            return `<div class="editor-component pot ${isUploaded ? 'custom-texture' : ''}" 
-                        data-id="${component.id}" 
-                        data-type="pot" 
+            return `<div class="editor-component pot ${hasTexture ? 'custom-texture' : ''}"
+                        data-id="${component.id}"
+                        data-type="pot"
                         data-collection-index="${component.properties.collection_index}"
                         data-texture="${component.properties.texture}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
-                        ${isUploaded ? '<div class="custom-texture-content" style="' + bgImage + '"></div>' : ''}
+                        ${hasTexture ? '<div class="custom-texture-content" style="' + bgImage + '"></div>' : ''}
                     </div>`;
         },
         renderPreview: (component) => {
-            const isUploaded = imageManager.isUploadedImage(component.properties.texture);
-            const bgImage = isUploaded ?
+            const hasTexture = !!component.properties.texture;
+            const bgImage = hasTexture ?
                 withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.texture)}');background-size:contain;background-repeat:no-repeat;background-position:center`) : '';
 
-            return `<div class="preview-component pot ${isUploaded ? 'custom-texture' : ''}" 
+            return `<div class="preview-component pot ${hasTexture ? 'custom-texture' : ''}"
                         data-collection-index="${component.properties.collection_index}"
                         data-texture="${component.properties.texture}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;">
-                        ${isUploaded ? '<div class="custom-texture-content" style="' + bgImage + '"></div>' : ''}
+                        ${hasTexture ? '<div class="custom-texture-content" style="' + bgImage + '"></div>' : ''}
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "pot",
-                collection_index: component.properties.collection_index,
-                texture: component.properties.texture, x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -440,34 +369,20 @@ const componentTypes = {
         },
         template: '#container-type-properties',
         render: (component) => {
-            return `<div class="editor-component container-type" 
-                        data-id="${component.id}" 
-                        data-type="container_type" 
+            return `<div class="editor-component container-type"
+                        data-id="${component.id}"
+                        data-type="container_type"
                         data-collection-index="${component.properties.collection_index}"
-                        data-type="${component.properties.container_type}"
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
+                        data-variant="${component.properties.container_type}"
+                        style="--variant:url('${imageManager.getImageUrl('textures/ui/container_type/container_type' + component.properties.container_type)}');left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
                     </div>`;
         },
         renderPreview: (component) => {
-                    return `<div class="preview-component container-type" 
+                    return `<div class="preview-component container-type"
                         data-collection-index="${component.properties.collection_index}"
-                        data-type="${component.properties.container_type}"
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
+                        data-variant="${component.properties.container_type}"
+                        style="--variant:url('${imageManager.getImageUrl('textures/ui/container_type/container_type' + component.properties.container_type)}');left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getSlotTextureStyles(component)}">
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "container_type",
-                collection_index: component.properties.collection_index,
-                container_type: component.properties.container_type,
-                slot_background_texture: component.properties.slot_background_texture,
-                slot_selected_texture: component.properties.slot_selected_texture,
-                slot_highlight_texture: component.properties.slot_highlight_texture,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -491,79 +406,8 @@ const componentTypes = {
             slot_highlight_texture: defaultSlotTextures.highlight
         },
         template: '#dynamic-grid-properties',
-        render: (component) => {
-            const slots = Number(component.properties.preview_slots) || 0;
-            const slotWidth = Number(component.properties.slot_width) || 18;
-            const slotHeight = Number(component.properties.slot_height) || 18;
-            const scrollSize = Number(component.properties.scroll_size_width ?? 8);
-            const availableWidth = (component.width || slotWidth) - scrollSize;
-            const columns = Math.max(1, Math.floor(availableWidth / slotWidth));
-            const slotTextureStyles = getSlotTextureStyles(component);
-            const slotHtml = Array.from({ length: slots }, () => `<span class="dynamic-grid-slot" style="${slotTextureStyles}"></span>`).join('');
-
-            const isCustomRail = component.properties.scroll_indent_image_texture && component.properties.scroll_indent_image_texture.startsWith('user_uploaded:');
-            const isCustomHandle = component.properties.scrollbar_box_image_texture && component.properties.scrollbar_box_image_texture.startsWith('user_uploaded:');
-            const isCustomBg = component.properties.scroll_background_image_texture && component.properties.scroll_background_image_texture.startsWith('user_uploaded:');
-            const hasBgTexture = component.properties.show_background !== false && component.properties.scroll_background_image_texture;
-            
-            return `<div class="editor-component dynamic-grid scroll-panel-wrapper"
-                        data-id="${component.id}"
-                        data-type="dynamic_grid"
-                        data-scroll-rail-custom="${isCustomRail}"
-                        data-scroll-handle-custom="${isCustomHandle}"
-                        data-scroll-bg-custom="${isCustomBg}"
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;--slot-width:${slotWidth}px;--slot-height:${slotHeight}px;--grid-columns:${columns};--scroll-size:${scrollSize}px;${isCustomRail ? `--scroll-rail-custom-image:url('${imageManager.getImageUrl(component.properties.scroll_indent_image_texture)}')` : ''};${isCustomHandle ? `--scroll-handle-custom-image:url('${imageManager.getImageUrl(component.properties.scrollbar_box_image_texture)}')` : ''};${isCustomBg ? `--scroll-bg-custom-image:url('${imageManager.getImageUrl(component.properties.scroll_background_image_texture)}')` : ''}">
-                        <div class="dynamic-grid-content" style="width: calc(100% - ${scrollSize}px);${hasBgTexture && !isCustomBg ? `${withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.scroll_background_image_texture)}');background-repeat:repeat;background-size:100% 100%`)};` : ''}">${slotHtml}</div>
-                        <div class="fake-scrollbar" style="width: ${scrollSize}px; right: 0;">
-                            <div class="fake-scrollbar-track"></div>
-                            <div class="fake-scrollbar-thumb"></div>
-                        </div>
-                        <span class="scroll-panel-label">Dynamic Grid (Scroll)</span>
-                    </div>`;
-        },
-        renderPreview: (component) => {
-            const slots = Number(component.properties.preview_slots) || 0;
-            const slotWidth = Number(component.properties.slot_width) || 18;
-            const slotHeight = Number(component.properties.slot_height) || 18;
-            const scrollSize = Number(component.properties.scroll_size_width ?? 8);
-            const availableWidth = (component.width || slotWidth) - scrollSize;
-            const columns = Math.max(1, Math.floor(availableWidth / slotWidth));
-            const slotTextureStyles = getSlotTextureStyles(component);
-            const slotHtml = Array.from({ length: slots }, () => `<span class="dynamic-grid-slot" style="${slotTextureStyles}"></span>`).join('');
-
-            const isCustomRail = component.properties.scroll_indent_image_texture && component.properties.scroll_indent_image_texture.startsWith('user_uploaded:');
-            const isCustomHandle = component.properties.scrollbar_box_image_texture && component.properties.scrollbar_box_image_texture.startsWith('user_uploaded:');
-            const isCustomBg = component.properties.scroll_background_image_texture && component.properties.scroll_background_image_texture.startsWith('user_uploaded:');
-            const hasBgTexture = component.properties.show_background !== false && component.properties.scroll_background_image_texture;
-
-            return `<div class="preview-component dynamic-grid scroll-panel-wrapper"
-                        data-scroll-rail-custom="${isCustomRail}"
-                        data-scroll-handle-custom="${isCustomHandle}"
-                        data-scroll-bg-custom="${isCustomBg}"
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;--slot-width:${slotWidth}px;--slot-height:${slotHeight}px;--grid-columns:${columns};--scroll-size:${scrollSize}px;${isCustomRail ? `--scroll-rail-custom-image:url('${imageManager.getImageUrl(component.properties.scroll_indent_image_texture)}')` : ''};${isCustomHandle ? `--scroll-handle-custom-image:url('${imageManager.getImageUrl(component.properties.scrollbar_box_image_texture)}')` : ''};${isCustomBg ? `--scroll-bg-custom-image:url('${imageManager.getImageUrl(component.properties.scroll_background_image_texture)}')` : ''}">
-                        <div class="dynamic-grid-content" style="width: calc(100% - ${scrollSize}px);${hasBgTexture && !isCustomBg ? `${withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.scroll_background_image_texture)}');background-repeat:repeat;background-size:100% 100%`)};` : ''}">${slotHtml}</div>
-                        <div class="fake-scrollbar" style="width: ${scrollSize}px; right: 0;">
-                            <div class="fake-scrollbar-track"></div>
-                            <div class="fake-scrollbar-thumb"></div>
-                        </div>
-                        <span class="scroll-panel-label">Dynamic Grid (Scroll)</span>
-                    </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "dynamic_grid",
-                slot_width: component.properties.slot_width,
-                slot_height: component.properties.slot_height,
-                content_height: component.properties.content_height,
-                slot_background_texture: component.properties.slot_background_texture,
-                slot_selected_texture: component.properties.slot_selected_texture,
-                slot_highlight_texture: component.properties.slot_highlight_texture,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
-        }
+        render: component => renderGrid(component, true),
+        renderPreview: component => renderGrid(component, false)
     },
 
     /* removed duplicate tab_panel */
@@ -597,17 +441,11 @@ const componentTypes = {
             const hoverUrl = getButtonTextureUrl(component.properties.hover_texture);
             const pressedUrl = getButtonTextureUrl(component.properties.pressed_texture);
 
-            return `<div class="editor-component button" 
-                        data-id="${component.id}" 
+            return `<div class="editor-component button"
+                        data-id="${component.id}"
                         data-type="button"
                         data-target-collection-index="${component.properties.target_collection_index}"
-                        data-default-texture="${component.properties.default_texture}"
-                        data-hover-texture="${component.properties.hover_texture}"
-                        data-pressed-texture="${component.properties.pressed_texture}"
-                        onmouseenter="this.style.borderImageSource='url(${hoverUrl})'"
-                        onmouseleave="this.style.borderImageSource='url(${defaultUrl})'"
-                        onmousedown="this.style.borderImageSource='url(${pressedUrl})'"
-                        onmouseup="this.style.borderImageSource='url(${hoverUrl})'"
+
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getButtonBorderStyles(defaultUrl, hoverUrl, pressedUrl)}">
                         ${getButtonContentHtml(component)}
                     </div>`;
@@ -617,44 +455,12 @@ const componentTypes = {
             const hoverUrl = getButtonTextureUrl(component.properties.hover_texture);
             const pressedUrl = getButtonTextureUrl(component.properties.pressed_texture);
 
-            return `<div class="preview-component button" 
+            return `<div class="preview-component button"
                         data-target-collection-index="${component.properties.target_collection_index}"
-                        data-default-texture="${component.properties.default_texture}"
-                        data-hover-texture="${component.properties.hover_texture}"
-                        data-pressed-texture="${component.properties.pressed_texture}"
-                        onmouseenter="this.style.borderImageSource='url(${hoverUrl})'"
-                        onmouseleave="this.style.borderImageSource='url(${defaultUrl})'"
-                        onmousedown="this.style.borderImageSource='url(${pressedUrl})'"
-                        onmouseup="this.style.borderImageSource='url(${hoverUrl})'"
+
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getButtonBorderStyles(defaultUrl, hoverUrl, pressedUrl)}">
                         ${getButtonContentHtml(component)}
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "button",
-                target_collection_index: component.properties.target_collection_index,
-                pressed_button_name: component.properties.pressed_button_name,
-                default_texture: component.properties.default_texture,
-                hover_texture: component.properties.hover_texture,
-                pressed_texture: component.properties.pressed_texture,
-                show_label: component.properties.show_label,
-                label_text: component.properties.label_text,
-                label_color: component.properties.label_color,
-                label_font_scale_factor: component.properties.label_font_scale_factor,
-                label_offset_x: component.properties.label_offset_x,
-                label_offset_y: component.properties.label_offset_y,
-                show_image: component.properties.show_image,
-                image_texture: component.properties.image_texture,
-                image_width: component.properties.image_width,
-                image_height: component.properties.image_height,
-                image_offset_x: component.properties.image_offset_x,
-                image_offset_y: component.properties.image_offset_y,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -668,39 +474,28 @@ const componentTypes = {
         },
         template: '#image-properties',
         render: (component) => {
-            const isUploaded = imageManager.isUploadedImage(component.properties.texture);
-            const bgImage = isUploaded ?
+            const hasTexture = !!component.properties.texture;
+            const bgImage = hasTexture ?
                 withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.texture)}');background-size:contain;background-repeat:no-repeat;background-position:center`) :
                 '';
 
-            return `<div class="editor-component image ${isUploaded ? 'custom-image' : ''}" 
-                        data-id="${component.id}" 
-                        data-type="image" 
+            return `<div class="editor-component image ${hasTexture ? 'custom-image' : ''}"
+                        data-id="${component.id}"
+                        data-type="image"
                         data-texture="${component.properties.texture}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;opacity:${component.properties.alpha};${bgImage}">
                     </div>`;
         },
         renderPreview: (component) => {
-            const isUploaded = imageManager.isUploadedImage(component.properties.texture);
-            const bgImage = isUploaded ?
+            const hasTexture = !!component.properties.texture;
+            const bgImage = hasTexture ?
                 withPixelatedRendering(`background-image:url('${imageManager.getImageUrl(component.properties.texture)}');background-size:contain;background-repeat:no-repeat;background-position:center`) :
                 '';
 
-            return `<div class="preview-component image ${isUploaded ? 'custom-image' : ''}" 
+            return `<div class="preview-component image ${hasTexture ? 'custom-image' : ''}"
                         data-texture="${component.properties.texture}"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;opacity:${component.properties.alpha};${bgImage}">
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "image",
-                texture: component.properties.texture,
-                alpha: component.properties.alpha,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height
-            };
         }
     },
 
@@ -717,8 +512,8 @@ const componentTypes = {
         render: (component) => {
             const color = util.rgbArrayToHex(component.properties.color);
             const fontScale = Number(component.properties.font_scale_factor) || 1.0;
-            return `<div class="editor-component label" 
-                        data-id="${component.id}" 
+            return `<div class="editor-component label"
+                        data-id="${component.id}"
                         data-type="label"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;color:${color};font-size:${10 * fontScale}px;">
                         ${util.escapeHtml(component.properties.text)}
@@ -727,24 +522,10 @@ const componentTypes = {
         renderPreview: (component) => {
             const color = util.rgbArrayToHex(component.properties.color);
             const fontScale = Number(component.properties.font_scale_factor) || 1.0;
-            return `<div class="preview-component label" 
+            return `<div class="preview-component label"
                         style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;color:${color};font-size:${10 * fontScale}px;">
                         ${util.escapeHtml(component.properties.text)}
                     </div>`;
-        },
-        generateJSON: (component) => {
-            return {
-                type: "label",
-                text: component.properties.text,
-                color: component.properties.color,
-                font_scale_factor: Number(component.properties.font_scale_factor) || 1.0,
-                x: component.x,
-                y: component.y,
-                width: component.width,
-                height: component.height,
-                anchor_from: component.anchor_from,
-                anchor_to: component.anchor_to
-            };
         }
     },
 
@@ -759,101 +540,16 @@ const componentTypes = {
         },
         template: '#close-button-properties',
         render: (component) => {
-            // Convert texture paths to URLs for editor display
-            const getEditorUrl = (texturePath) => {
-                if (texturePath.startsWith('textures/ui/')) {
-                    let filename;
-                    if (texturePath.includes('hover')) {
-                        filename = 'close_button_hover';
-                    } else if (texturePath.includes('pressed')) {
-                        filename = 'close_button_pressed';
-                    } else {
-                        filename = 'close_button_default';
-                    }
-                    return `https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/ui/${filename}.png`;
-                } else if (texturePath.startsWith('user_uploaded:')) {
-                    // Handle uploaded images
-                    return imageManager.getImageUrl(texturePath);
-                }
-                return texturePath;
-            };
-            
-            return `<div class="editor-component close-button" 
-                        data-id="${component.id}" 
+            return `<div class="editor-component close-button"
+                        data-id="${component.id}"
                         data-type="close_button"
-                        data-default-texture="${component.properties.default_texture}"
-                        data-hover-texture="${component.properties.hover_texture}"
-                        data-pressed-texture="${component.properties.pressed_texture}"
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${withPixelatedRendering(`background-image:url('${getEditorUrl(component.properties.default_texture)}');background-size:contain;background-repeat:no-repeat;background-position:center`)}">
+                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getCloseButtonStyles(component.properties)}">
                     </div>`;
         },
         renderPreview: (component) => {
-            // Convert texture paths to URLs for preview display
-            const getPreviewUrl = (texturePath) => {
-                if (texturePath.startsWith('textures/ui/')) {
-                    let filename;
-                    if (texturePath.includes('hover')) {
-                        filename = 'close_button_hover';
-                    } else if (texturePath.includes('pressed')) {
-                        filename = 'close_button_pressed';
-                    } else {
-                        filename = 'close_button_default';
-                    }
-                    return `https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/ui/${filename}.png`;
-                } else if (texturePath.startsWith('user_uploaded:')) {
-                    // Handle uploaded images
-                    return imageManager.getImageUrl(texturePath);
-                }
-                return texturePath;
-            };
-            
-            return `<div class="preview-component close-button" 
-                        data-default-texture="${component.properties.default_texture}"
-                        data-hover-texture="${component.properties.hover_texture}"
-                        data-pressed-texture="${component.properties.pressed_texture}"
-                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${withPixelatedRendering(`background-image:url('${getPreviewUrl(component.properties.default_texture)}');background-size:contain;background-repeat:no-repeat;background-position:center`)}">
+            return `<div class="preview-component close-button"
+                        style="left:${component.x}px;top:${component.y}px;width:${component.width}px;height:${component.height}px;${getCloseButtonStyles(component.properties)}">
                     </div>`;
-        },
-        generateJSON: (component) => {
-            // Convert user_uploaded paths to in-game paths for export
-            const getExportPath = (texturePath) => {
-                if (texturePath && texturePath.startsWith('user_uploaded:')) {
-                    const imageName = texturePath.replace('user_uploaded:', '');
-                    return `textures/ui/custom/${imageName}`;
-                }
-                return texturePath;
-            };
-            
-            return {
-                close_button_holder: {
-                    type: "stack_panel",
-                    ...jsonUiLayout.getPlacement(component),
-                    $close_button_panel_size: [component.width, component.height],
-                    controls: [
-                        {
-                            "close@common.close_button": {
-                                controls: [
-                                    {
-                                        "default@common.close_button_panel": {
-                                            $close_button_texture: getExportPath(component.properties.default_texture)
-                                        }
-                                    },
-                                    {
-                                        "hover@common.close_button_panel": {
-                                            $close_button_texture: getExportPath(component.properties.hover_texture)
-                                        }
-                                    },
-                                    {
-                                        "pressed@common.close_button_panel": {
-                                            $close_button_texture: getExportPath(component.properties.pressed_texture)
-                                        }
-                                    }
-                                ]
-                            }
-                        }
-                    ]
-                }
-            };
         }
     }
 };
@@ -879,7 +575,7 @@ function getNextCollectionIndex(components) {
         if (component.properties &&
             'collection_index' in component.properties &&
             component.properties.collection_index > maxIndex) {
-            maxIndex = component.properties.collection_index;
+            maxIndex = Number(component.properties.collection_index);
         }
     });
 
@@ -907,7 +603,7 @@ function createComponent(type, x = 0, y = 0, width = null, height = null, proper
     const needsIndex = ['container_item', 'container_item_with_picture', 'progress_bar',
         'on_off_item', 'pot', 'container_type'].includes(type);
 
-    if (needsIndex) {
+    if (needsIndex && properties?.collection_index == null) {
         const currentComponents = editor.getComponents();
         component.properties.collection_index = getNextCollectionIndex(currentComponents);
     }

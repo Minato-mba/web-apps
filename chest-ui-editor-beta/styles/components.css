@@ -438,103 +438,58 @@
     border-top: 1px solid rgba(255, 255, 255, 0.25);
 }
 
-.editor-component .scroll-panel-wrapper {
-    background: transparent;
-    overflow: hidden;
-    width: 100%;
+.component-container .editor-component,
+.component-container .preview-component { position: absolute; }
+
+.dynamic-grid-content {
+    width: calc(100% - var(--scroll-size));
     height: 100%;
+    overflow: hidden;
+    background: var(--grid-background, none) center / 100% 100%;
 }
 
-.preview-component .scroll-panel-wrapper {
-    background: transparent;
-    overflow: hidden;
-    width: 100%;
-    height: 100%;
-}
-
-.editor-component .dynamic-grid-content,
-.preview-component .dynamic-grid-content {
+.grid-slots {
     display: grid;
     grid-template-columns: repeat(var(--grid-columns), var(--slot-width));
     grid-auto-rows: var(--slot-height);
     align-content: start;
-    justify-content: start;
-    overflow: hidden;
-    background: transparent;
-    gap: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
+    min-height: var(--grid-content-height);
 }
 
-.editor-component .scroll-panel-label {
-    position: absolute;
-    bottom: 2px;
-    right: 4px;
-    font-size: 9px;
-    color: rgba(255, 255, 255, 0.6);
-    background: rgba(0, 0, 0, 0.3);
-    padding: 1px 3px;
-    border-radius: 2px;
+.component-container .custom-slots .dynamic-grid-slot {
+    background: var(--slot-image) center / 100% 100%;
+    border: none;
 }
 
-/* Fake scrollbar styles */
 .fake-scrollbar {
     position: absolute;
-    top: 0;
-    bottom: 0;
-    right: 0;
-    background-image: url('https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/ui/ScrollRail.png');
-    background-repeat: repeat-y;
-    background-size: 100% 100%;
-    border: none;
-    z-index: 10;
-}
-
-.fake-scrollbar-track {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: transparent;
-}
-
-.fake-scrollbar-thumb {
-    position: absolute;
-    top: 20%;
-    left: 0;
-    right: 0;
-    height: 40%;
-    background: none;
-    border: 1px solid transparent;
-    border-image-source: url('https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/ui/ScrollHandle.png');
-    border-image-slice: 1 1 3 1 fill;
-    border-image-width: 1px 1px 3px 1px;
-    border-image-repeat: stretch;
-    box-sizing: border-box;
+    inset: 0 0 0 auto;
+    width: var(--scroll-size);
+    background: var(--rail) center / 100% 100%;
     pointer-events: none;
 }
 
-/* Custom texture overrides */
-.dynamic-grid[data-scroll-rail-custom="true"] .fake-scrollbar {
-    background-image: var(--scroll-rail-custom-image);
+.fake-scrollbar-thumb {
+    height: var(--thumb-size);
+    position: relative;
+    border-image: var(--handle) 1 1 3 1 fill / 1px 1px 3px 1px stretch;
 }
 
-.dynamic-grid[data-scroll-handle-custom="true"] .fake-scrollbar-thumb {
-    border-image-source: var(--scroll-handle-custom-image);
+.component-container .container-type::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--variant) center / contain no-repeat;
 }
 
-.dynamic-grid[data-scroll-bg-custom="true"] .dynamic-grid-content {
-    background-image: var(--scroll-bg-custom-image);
-    background-repeat: repeat;
-    background-size: 100% 100%;
+.component-container .button:active { border-image-source: var(--button-pressed-texture); }
+.texture-preview {
+    width: 100%;
+    height: 72px;
+    object-fit: contain;
+    image-rendering: pixelated;
 }
-
-.preview-component .scroll-panel-label {
-    display: none;
-}
-
+#custom-background-preview { width: 100%; height: 80px; background-size: contain; background-repeat: no-repeat; }
 .editor-component .dynamic-grid-slot {
     width: var(--slot-width);
     height: var(--slot-height);
@@ -735,18 +690,19 @@
     background-color: rgba(0, 0, 0, 0.2);
 }
 
-.editor-component.close-button {
-    background-color: unset;
+.component-container .close-button {
+    background: transparent var(--close-default) center / contain no-repeat;
     border: none;
-    background-size: contain;
-    background-repeat: no-repeat;
-    background-position: center;
     padding: 0;
     cursor: pointer;
 }
 
-.editor-component.close-button:hover {
-    background-color: var(--mc-button-hover);
+.component-container .close-button:hover {
+    background-image: var(--close-hover);
+}
+
+.component-container .close-button:active {
+    background-image: var(--close-pressed);
 }
 
 .editor-component.close-button.selected {
@@ -755,20 +711,6 @@
 
 .editor-component.close-button.selecting {
     outline: 2px dashed var(--mc-selection);
-}
-
-.preview-component.close-button {
-    background-color: unset;
-    border: none;
-    background-size: contain;
-    background-repeat: no-repeat;
-    background-position: center;
-    padding: 0;
-    cursor: pointer;
-}
-
-.preview-component.close-button:hover {
-    background-color: var(--mc-button-hover);
 }
 
 .editor-component.button,
